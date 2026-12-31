@@ -28,6 +28,10 @@ const MIN_RATIO = 5; // 最強的峰要比到達前的背景強幾倍，才算�
 const DIRECT_RATIO = 2.6; // 直達聲至少要比背景強幾倍
 const DIRECT_SHARE = 0.12; // 直達聲至少要有最強峰的幾成
 const LOOK_BACK_MS = 45; // 直達聲最多比最強的反射早多久
+// 沒有遮擋時，到達後 1.5 毫秒內就會接近最強；被牆或人擋住時，聲音是慢慢變大的。
+// 實測：沒有遮擋的 25 次都在 0.5 以上，8 公尺被擋住的 10 次，兩台中較低的都在 0.36 以下
+const CLEAR_SHARE = 0.42;
+const CLEAR_MS = 1.5;
 const SAME_MS = 0.35; // 4 個音的回音輪廓要對齊到這個程度（約 12 公分）
 const MIN_AGREE = 3;
 
@@ -70,7 +74,7 @@ export function makeTrain(rate, signal) {
 
 /**
  * 從這一輪的錄音量出兩段聲音的間隔（秒）。first：這台是不是先發聲的。
- * 成功時有 gap；失敗時 error 是 "own"（聽不到自己）或 "other"（聽不到對方）。
+ * 成功時有 gap；other.clear 是 false 時，直達聲可能被擋住，距離不可靠。失敗時 error 是 "own"（聽不到自己）或 "other"（聽不到對方）。
  * 聽得到但 4 個音對不起來時，加上 "-broken"：錄音中途掉了一小段，或混進別的聲音。
  */
 export function measureGap(samples, rate, ownSignal, otherSignal, first) {
@@ -95,7 +99,7 @@ export function median(values) {
 }
 
 /**
- * 多次量測合成一個距離。過半數要彼此相差不到 15 公分，而且至少 3 次，否則回傳 null：
+ * 多次量測合成一個距離。只用直達聲清楚的。過半數要彼此相差不到 15 公分，而且至少 3 次，否則回傳 null：
  * 只量到反射時，每次的結果會不一樣，或比其他次遠。
  */
 export function combine(meters) {
@@ -146,8 +150,10 @@ function findTrain(levels, rate, signal, from, to) {
     }
   }
   const agree = compareTones(tones, from + start, ms);
+  const arrival = sum.subarray(start, start + Math.ceil(CLEAR_MS * ms) + 1).reduce((a, b) => Math.max(a, b));
   Object.assign(info, {
     agree,
+    clear: arrival >= CLEAR_SHARE * sum[top],
     lead: Math.round(((top - start) / ms) * 10) / 10, // 直達聲比最強的峰早幾毫秒
     shape: describeShape(sum, start, top, ms),
   });

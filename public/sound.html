@@ -33,11 +33,11 @@
   <form id="measure">
     <label for="actual">實際距離（公尺）</label>
     <div class="row">
-      <input id="actual" type="number" inputmode="decimal" min="0.1" max="50" step="any" value="1" required>
+      <input id="actual" type="number" inputmode="decimal" min="0.1" max="50" step="any" placeholder="先選距離" required>
       <button type="button" class="preset">1</button>
       <button type="button" class="preset">3</button>
       <button type="button" class="preset">5</button>
-      <button type="button" class="preset">10</button>
+      <button type="button" class="preset">8</button>
     </div>
     <label for="pose">這台的哪一面朝向對方（兩台各自選）</label>
     <select id="pose">
@@ -57,7 +57,7 @@
       <thead><tr><th>實際</th><th>量到</th><th>成功</th></tr></thead>
       <tbody id="rows"></tbody>
     </table>
-    <p class="fine">「實際」下面是發起的一台／另一台朝向對方的那一面。「量到」下面是每一次的結果，彼此差太多時顯示「不確定」。</p>
+    <p class="fine">「實際」下面是發起的一台／另一台朝向對方的那一面。「量到」下面是每一次的結果，彼此差太多，或直達聲被擋住（括號內）時，顯示「不確定」。</p>
     <button id="copy-report">複製完整紀錄</button>
     <textarea id="report" readonly rows="6" aria-label="完整紀錄" hidden></textarea>
   </section>

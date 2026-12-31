@@ -39,13 +39,16 @@ function pulse(h, rate, t, gain) {
   }
 }
 
-/** 相距 meters 的兩點之間的回音。direct：直達聲的強弱，喇叭或麥克風背對時很弱 */
-function room(rnd, rate, meters, direct) {
+/**
+ * 相距 meters 的兩點之間的回音。direct：直達聲的強弱，喇叭或麥克風背對時很弱。
+ * wall：中間隔著東西，聲音要繞過去，在大約 20 毫秒內慢慢變大（照 8 公尺實測的樣子）
+ */
+function room(rnd, rate, meters, direct, wall) {
   const h = new Float64Array(Math.round(rate * 0.5));
   pulse(h, rate, meters / SPEED, direct / meters);
   for (let i = 0; i < 80; i++) {
     const path = meters + 0.15 + 15 * rnd() ** 1.5;
-    pulse(h, rate, path / SPEED, ((0.3 + 0.5 * rnd()) / path) * Math.exp((meters - path) / 12));
+    pulse(h, rate, path / SPEED, ((0.3 + 0.5 * rnd()) / path) * Math.exp((meters - path) / 12) * (wall ? Math.min(1, (path - meters) / 7) : 1));
   }
   // 殘響：0.45 秒衰減 60 dB
   for (let i = Math.round((meters / SPEED + 0.01) * rate); i < h.length; i++) {
@@ -69,7 +72,7 @@ function device(rnd, rate) {
  * trains：{ A: (rate) => 聲音, B: … }，A 先發聲。回傳 { A, B } 兩份錄音。
  * loud：對方的聲音有多大。intruder：同時在旁邊發聲的別人。drop：A 的錄音在對方開始後第 at 秒掉了 n 個取樣。
  */
-export function record(meters, seed, trains, { rate = { A: 48000, B: 48000 }, direct = 0.6, noise = 1, loud = 1, intruder, drop } = {}) {
+export function record(meters, seed, trains, { rate = { A: 48000, B: 48000 }, direct = 0.6, noise = 1, loud = 1, wall = false, intruder, drop } = {}) {
   const rnd = random(seed * 7919);
   const at = { A: 0.3 + rnd() * 0.1, B: 0.9 + TRAIN_S + rnd() * 0.15 };
   // 照實測的音量：平板的喇叭小聲，雜音則是平板這邊大
@@ -82,7 +85,7 @@ export function record(meters, seed, trains, { rate = { A: 48000, B: 48000 }, di
     const clock = me === "A" ? 1 : 1.00003;
     const rec = new Float32Array(Math.round((at.B + TRAIN_S + 0.5) * r));
     const add = (sound, speaker, distance, start, gain, straight) => {
-      const heard = convolve(convolve(sound(r), device(random(seed * 100 + speaker), r)), room(rnd, r, distance, straight));
+      const heard = convolve(convolve(sound(r), device(random(seed * 100 + speaker), r)), room(rnd, r, distance, straight, wall && distance !== SELF));
       const first = Math.round(start * clock * r);
       for (let i = 0; i < heard.length && first + i < rec.length; i++) rec[first + i] += gain * heard[i];
     };

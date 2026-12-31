@@ -227,7 +227,8 @@ function startLab(audio, room) {
       if (error) return { error, mine, theirs };
       const meters = distance(mine.gap, theirs.gap);
       if (meters < -0.5 || meters > MAX_METERS) return { error: "range", mine, theirs };
-      return { meters: Math.round(meters * 1000) / 1000, mine, theirs };
+      const blocked = !(mine.other.clear && theirs.other?.clear);
+      return { meters: Math.round(meters * 1000) / 1000, blocked, mine, theirs };
     } catch (e) {
       if (e.message !== "no-reply") console.error(e);
       return { error: e.message === "no-reply" ? "no-reply" : String(e) };
@@ -274,6 +275,7 @@ function startLab(audio, room) {
     listening = null;
     setBusy(false);
     showStatus();
+    $("actual").value = ""; // 每次都要重選，才不會移動後忘了改
   }
 
   function showStatus() {
@@ -287,7 +289,9 @@ function startLab(audio, room) {
           ? "有超過兩台裝置在這裡，請關掉多的。"
           : last?.error
             ? `上一次沒有量到：${explain(last)}`
-            : "兩台都準備好了。";
+            : last?.blocked
+              ? "直達聲好像被擋住了，距離只能參考。中間不要隔著牆、門或身體。"
+              : "兩台都準備好了。選實際距離，再按開始。";
   }
 
   function record(result) {
@@ -303,12 +307,14 @@ function startLab(audio, room) {
       ...[...groups.keys()].sort().map((key) => {
         const rounds = groups.get(key);
         const [{ actual, mine, theirs }] = rounds;
-        const got = rounds.filter((r) => !r.error).map((r) => r.meters);
-        const best = combine(got);
+        const got = rounds.filter((r) => !r.error);
+        const clear = got.filter((r) => !r.blocked);
+        const best = clear.length > got.length / 2 ? combine(clear.map((r) => r.meters)) : null;
+        const detail = got.map((r) => (r.blocked ? `(${r.meters.toFixed(2)})` : r.meters.toFixed(2))).join("、");
         const row = document.createElement("tr");
         row.append(
           cell(`${actual} m`, `${POSES[mine?.pose] ?? "–"}／${POSES[theirs?.pose] ?? "–"}`),
-          cell(best === null ? "不確定" : `${best.toFixed(2)} m`, got.map((m) => m.toFixed(2)).join("、")),
+          cell(best === null ? "不確定" : `${best.toFixed(2)} m`, detail),
           cell(`${got.length}/${rounds.length}`),
         );
         return row;
@@ -361,7 +367,7 @@ function explain({ error, theirs, mine }) {
 
 /** 一台量到的結果，連同方向、音量和判斷原因要用的數字 */
 function summary(audio, { gap, error, own, other }) {
-  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, lead: t.lead };
+  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, clear: t.clear, lead: t.lead };
   const shape = other?.shape;
   return { gap, error, own: brief(own), other: other && { ...brief(other), shape }, pose: $("pose").value, heading: heading(), rate: audio.rate, working: audio.working };
 }

@@ -15,7 +15,7 @@ function measure(meters, seed, { played = signals(seed), rate = { A: 48000, B: 4
   const rec = record(meters, seed, { A: sound(played[0]), B: sound(played[1]) }, { rate, ...options });
   const a = measureGap(rec.A, rate.A, first, second, true);
   const b = measureGap(rec.B, rate.B, second, first, false);
-  return { a, b, meters: a.error || b.error ? null : distance(a.gap, b.gap) };
+  return { a, b, meters: a.error || b.error ? null : distance(a.gap, b.gap), clear: Boolean(a.other?.clear && b.other?.clear) };
 }
 const near = (got, meters, within = 0.1) => assert.ok(got !== null && Math.abs(got - meters) < within, `${meters} 公尺量成 ${got}`);
 
@@ -25,6 +25,13 @@ test("0.5 到 10 公尺，有回音和雜音，誤差在 10 公分內", () => {
 
 test("直達聲比反射弱很多時，仍取直達聲", () => {
   for (const seed of [3, 4, 5]) near(measure(4, seed, { direct: 0.2 }).meters, 4);
+});
+
+test("分得出直達聲清楚和被擋住", () => {
+  for (const seed of [20, 21, 22]) {
+    assert.equal(measure(3, seed).clear, true);
+    assert.equal(measure(8, seed, { direct: 0.1, wall: true }).clear, false);
+  }
 });
 
 test("兩台的取樣率不同也能量", () => {
