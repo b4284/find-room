@@ -32,6 +32,9 @@ const LOOK_BACK_MS = 45; // 直達聲最多比最強的反射早多久
 // 實測：沒有遮擋的 25 次都在 0.5 以上，8 公尺被擋住的 10 次，兩台中較低的都在 0.36 以下
 const CLEAR_SHARE = 0.42;
 const CLEAR_MS = 1.5;
+// 被擋住時，最早到的一點點聲音每次抓到的位置不同。改看聲音明顯變大（最強峰的 −10 dB）的時間，
+// 在 L 型轉角實測 15 次，換算的路程和沿路走的 7、8 公尺相差 0.4 公尺以內
+const RISE_SHARE = 0.316;
 const SAME_MS = 0.35; // 4 個音的回音輪廓要對齊到這個程度（約 12 公分）
 const MIN_AGREE = 3;
 
@@ -92,6 +95,9 @@ export function measureGap(samples, rate, ownSignal, otherSignal, first) {
 
 export const distance = (gapFirst, gapSecond) => (SPEED * (gapFirst - gapSecond)) / 2 + SELF_M;
 
+/** 直達聲被擋住時，聲音繞過來大約走了多遠。riseA、riseB：兩台各自的 other.rise */
+export const pathAround = (meters, riseA, riseB) => meters + (SPEED * (riseA + riseB)) / 2 / 1000;
+
 export function median(values) {
   const s = [...values].sort((a, b) => a - b);
   const mid = s.length >> 1;
@@ -99,13 +105,13 @@ export function median(values) {
 }
 
 /**
- * 多次量測合成一個距離。只用直達聲清楚的。過半數要彼此相差不到 15 公分，而且至少 3 次，否則回傳 null：
- * 只量到反射時，每次的結果會不一樣，或比其他次遠。
+ * 多次量測合成一個距離。只用直達聲清楚的。過半數要彼此相近，而且至少 3 次，否則回傳 null：
+ * 只量到反射時，每次的結果會不一樣，或比其他次遠。within：相差多少公尺以內算一致。
  */
-export function combine(meters) {
+export function combine(meters, within = 0.15) {
   if (meters.length < 3) return null;
   const mid = median(meters);
-  const close = meters.filter((m) => Math.abs(m - mid) <= 0.15);
+  const close = meters.filter((m) => Math.abs(m - mid) <= within);
   return close.length >= 3 && close.length > meters.length / 2 ? median(close) : null;
 }
 
@@ -150,10 +156,12 @@ function findTrain(levels, rate, signal, from, to) {
     }
   }
   const agree = compareTones(tones, from + start, ms);
+  const rise = sum.subarray(start, top + 1).findIndex((v) => v >= RISE_SHARE * sum[top]);
   const arrival = sum.subarray(start, start + Math.ceil(CLEAR_MS * ms) + 1).reduce((a, b) => Math.max(a, b));
   Object.assign(info, {
     agree,
     clear: arrival >= CLEAR_SHARE * sum[top],
+    rise: Math.round((rise / ms) * 100) / 100, // 到達後幾毫秒才明顯變大
     lead: Math.round(((top - start) / ms) * 10) / 10, // 直達聲比最強的峰早幾毫秒
     shape: describeShape(sum, start, top, ms),
   });

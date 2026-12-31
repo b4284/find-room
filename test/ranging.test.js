@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap } from "../public/ranging.js";
+import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap, pathAround } from "../public/ranging.js";
 import { gaussian, random, record } from "./acoustics.js";
 
 const signals = (seed) => {
@@ -30,7 +30,9 @@ test("直達聲比反射弱很多時，仍取直達聲", () => {
 test("分得出直達聲清楚和被擋住", () => {
   for (const seed of [20, 21, 22]) {
     assert.equal(measure(3, seed).clear, true);
-    assert.equal(measure(8, seed, { direct: 0.1, wall: true }).clear, false);
+    const { a, b, meters, clear } = measure(8, seed, { direct: 0.1, wall: true });
+    assert.equal(clear, false);
+    assert.ok(pathAround(meters, a.other.rise, b.other.rise) >= meters);
   }
 });
 
@@ -74,5 +76,6 @@ test("合成多次結果：排除少數量錯的，差太多就不給距離", ()
   near(combine([3.02, 3.0, 4.4, 3.01, 2.99]), 3, 0.03);
   assert.equal(combine([3.0, 3.01]), null);
   assert.equal(combine([3, 3.6, 4.4, 5, 3.05]), null);
+  near(combine([7.98, 7.93, 8.22, 7.66, 7.65], 0.5), 7.93, 0.01);
   assert.equal(combine([]), null);
 });

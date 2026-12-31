@@ -2,7 +2,7 @@
 import { Connection } from "./connection.js";
 import { setupInvite } from "./invite.js";
 import { newRoomCode, ROOM_CODE } from "./protocol.js";
-import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap } from "./ranging.js";
+import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap, pathAround } from "./ranging.js";
 import { deriveCode, isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, ScreenAwake } from "./sensors.js";
 import { SoundAudio } from "./sound-audio.js";
@@ -228,7 +228,8 @@ function startLab(audio, room) {
       const meters = distance(mine.gap, theirs.gap);
       if (meters < -0.5 || meters > MAX_METERS) return { error: "range", mine, theirs };
       const blocked = !(mine.other.clear && theirs.other?.clear);
-      return { meters: Math.round(meters * 1000) / 1000, blocked, mine, theirs };
+      const around = blocked ? pathAround(meters, mine.other.rise, Number(theirs.other?.rise) || 0) : undefined;
+      return { meters: Math.round(meters * 1000) / 1000, blocked, around, mine, theirs };
     } catch (e) {
       if (e.message !== "no-reply") console.error(e);
       return { error: e.message === "no-reply" ? "no-reply" : String(e) };
@@ -290,7 +291,7 @@ function startLab(audio, room) {
           : last?.error
             ? `上一次沒有量到：${explain(last)}`
             : last?.blocked
-              ? "直達聲好像被擋住了，距離只能參考。中間不要隔著牆、門或身體。"
+              ? "中間可能隔著轉角、牆或身體。只能估計聲音繞過來的路程，不是直線距離。"
               : "兩台都準備好了。選實際距離，再按開始。";
   }
 
@@ -310,11 +311,13 @@ function startLab(audio, room) {
         const got = rounds.filter((r) => !r.error);
         const clear = got.filter((r) => !r.blocked);
         const best = clear.length > got.length / 2 ? combine(clear.map((r) => r.meters)) : null;
-        const detail = got.map((r) => (r.blocked ? `(${r.meters.toFixed(2)})` : r.meters.toFixed(2))).join("、");
+        const around = combine(got.filter((r) => r.blocked).map((r) => r.around), 0.5);
+        const text = best !== null ? `${best.toFixed(2)} m` : around !== null ? `繞過來約 ${Math.round(around)} m` : "不確定";
+        const detail = got.map((r) => (r.blocked ? `(${r.around.toFixed(1)})` : r.meters.toFixed(2))).join("、");
         const row = document.createElement("tr");
         row.append(
           cell(`${actual} m`, `${POSES[mine?.pose] ?? "–"}／${POSES[theirs?.pose] ?? "–"}`),
-          cell(best === null ? "不確定" : `${best.toFixed(2)} m`, detail),
+          cell(text, detail),
           cell(`${got.length}/${rounds.length}`),
         );
         return row;
@@ -367,7 +370,7 @@ function explain({ error, theirs, mine }) {
 
 /** 一台量到的結果，連同方向、音量和判斷原因要用的數字 */
 function summary(audio, { gap, error, own, other }) {
-  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, clear: t.clear, lead: t.lead };
+  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, clear: t.clear, rise: t.rise, lead: t.lead };
   const shape = other?.shape;
   return { gap, error, own: brief(own), other: other && { ...brief(other), shape }, pose: $("pose").value, heading: heading(), rate: audio.rate, working: audio.working };
 }
