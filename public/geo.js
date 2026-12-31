@@ -53,7 +53,7 @@ export function relate(me, them, now) {
 
 /**
  * 把聲音量到的疊到 GPS 算出的關係上。gps：relate() 的結果，可以是 null；sound：FindBySound.view() 的結果。
- * 聲音還沒有距離時照舊。有距離沒方向時，GPS 的方向可信就沿用，否則是 ring：在這個距離的圈上，不知道哪一邊。
+ * 聲音還沒有距離時照舊。有距離沒方向時，GPS 的誤差比這個距離小才沿用 GPS 的方向，否則是 ring：在這個距離的圈上，不知道哪一邊。
  * 聲音的方向是相對於手機的，沒有指南針也能用，這時 bearing 是和手機頂部的夾角，relative 是 true。
  */
 export function addSound(gps, sound, heading) {
@@ -64,7 +64,11 @@ export function addSound(gps, sound, heading) {
     const spread = sound.error;
     return { ...base, mode: sound.rough ? "sector" : "arrow", spread, radius: sound.rough ? 0.3 : Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360((heading ?? 0) + sound.angle), relative: heading === null };
   }
-  if (gps && gps.mode !== "near" && gps.fresh) return { ...gps, ...base, mode: gps.mode, radius: 0.5 };
+  // 對方就在 GPS 的誤差範圍內時，GPS 的方向可能完全相反
+  if (gps && gps.mode !== "near" && gps.fresh && gps.radius < dist) {
+    const spread = deg(Math.asin(gps.radius / dist));
+    return { ...gps, ...base, mode: spread <= 35 ? gps.mode : "sector", spread, radius: 0.5 };
+  }
   return { ...base, mode: "ring", spread: 180, radius: 0, bearing: 0 };
 }
 

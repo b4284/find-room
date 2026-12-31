@@ -102,8 +102,11 @@ test("聲音的距離和方向疊到 GPS 上", () => {
   // 只有距離：不沿用 GPS 不可信的方向
   assert.equal(g.addSound(gps, { meters: 4.2, angle: null }, 90).mode, "ring");
   assert.equal(g.addSound(null, { meters: 4.2, angle: null }, 90).dist, 4.2);
-  const far = { ...gps, dist: 30, mode: "arrow", spread: 20 };
-  assert.equal(g.addSound(far, { meters: 4.2, angle: null }, 90).bearing, 40);
+  const far = { ...gps, dist: 30, radius: 10, mode: "arrow", spread: 20 };
+  assert.equal(g.addSound(far, { meters: 25, angle: null }, 90).bearing, 40);
+  assert.equal(g.addSound(far, { meters: 12, angle: null }, 90).mode, "sector");
+  // 比 GPS 的誤差還近，GPS 的方向可能相反
+  assert.equal(g.addSound(far, { meters: 4.2, angle: null }, 90).mode, "ring");
   // 有方向：相對於手機的角度，加上手機的朝向
   const both = g.addSound(gps, { meters: 4.2, angle: -100, error: 20 }, 90);
   assert.deepEqual([both.mode, both.bearing, both.dist], ["arrow", 350, 4.2]);

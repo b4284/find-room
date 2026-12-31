@@ -187,7 +187,7 @@ export class FindBySound {
     const turn = s.source && this.#turns.read(s.source, at);
     s.failed = r.error ? s.failed + 1 : 0;
     if (!r.error && s.source) s.tracker.add({ turn, meters: r.meters, blocked: r.blocked, at });
-    const guess = s.source ? s.tracker.estimate(now) : null;
+    const guess = s.source ? s.tracker.estimate() : null;
     s.found = guess?.sure || guess?.rough ? guess : null;
     s.hadFound ||= Boolean(guess?.sure);
     if (!r.error) {
@@ -196,7 +196,7 @@ export class FindBySound {
       s.last = { at: now, blocked: r.blocked, meters: Math.max(0, meters) };
       if (!r.blocked) s.trail = [...s.trail.filter((p) => at - p.at < TREND_MS), { at, turn, meters: r.meters }];
     }
-    const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10, sure: g.sure || undefined, rough: g.rough || undefined, fit: g.fit };
+    const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10, sure: g.sure || undefined, rough: g.rough || undefined, moving: g.moving };
     this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, shake: this.#steps.shake, ...r, guess: short(guess) });
     if (this.log.length > KEEP_LOG) this.log.shift();
     this.onChange();
@@ -216,7 +216,7 @@ export class FindBySound {
     const s = this.#now;
     if (s?.role !== "seek" || s.phase !== "on" || !s.source) return;
     if (this.#turns.turned(s.source, STEP_MS) > STEP_TURN) return; // 原地轉身的踏步，沒有往前走
-    s.tracker.step(this.#turns.read(s.source), Date.now());
+    s.tracker.step(Date.now());
   }
 
   // ---- 對方這一邊 ----
