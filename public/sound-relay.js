@@ -3,7 +3,7 @@
 //
 // 兩台跑同樣的程式：偶數段由發起的一台發，奇數段由另一台發。時間表是固定的，
 // 只有另一台要對時：它收到訊息的時間不準，但聽得到發起的一台，差多少就調多少。
-import { makeTrain, measureGap, TRAIN_S } from "./ranging.js";
+import { makeTrain, TRAIN_S } from "./ranging.js";
 
 const CLEAR_S = 0.2; // 上一段放完後，等回音變小再發下一段
 /** 每隔多久一段 */
@@ -28,10 +28,11 @@ export class SoundRelay {
 
   /**
    * mine：發起的一台是 0，另一台是 1。start：第 0 段在這台的什麼時候（audio.time）。
-   * signals(n)：第 n 組信號 [偶數段, 奇數段]。report(n, 量到的, 兩段聲音中間的時刻)
+   * signals(n)：第 n 組信號 [偶數段, 奇數段]。report(n, 量到的, 兩段聲音中間的時刻)。
+   * analyst：在背景算 measureGap
    */
-  constructor({ audio, mine, start, signals, report }) {
-    Object.assign(this, { audio, mine, start, signals, report });
+  constructor({ audio, analyst, mine, start, signals, report }) {
+    Object.assign(this, { audio, analyst, mine, start, signals, report });
   }
 
   stop() {
@@ -92,7 +93,8 @@ export class SoundRelay {
         before = { error: "slow" };
         continue;
       }
-      const m = this.#measure(from, to, await this.#signal(slot), await this.#signal(slot + 1), true, most);
+      const m = await this.#measure(from, to, await this.#signal(slot), await this.#signal(slot + 1), true, most);
+      if (this.#stopped) return;
       this.#loop = m.ownAt === null ? null : m.ownAt - sent.at;
       this.#gap = m.gap ?? null;
       if (before) this.report(slot - 1, this.#pairUp(before, m), at + 500 * (TRAIN_S - (before.at && m.ownAt ? m.ownAt - before.at : 0)));
@@ -108,17 +110,18 @@ export class SoundRelay {
     const sent = await this.#when(1);
     const to = sent && sent.at + audio.latency + TRAIN_S + WIDE_S;
     if (!sent || !(await this.#recorded(to))) return;
-    const m = this.#measure(this.start - EARLY_S, to, await this.#signal(1), await this.#signal(0), false);
+    const m = await this.#measure(this.start - EARLY_S, to, await this.#signal(1), await this.#signal(0), false);
+    if (this.#stopped) return;
     if (m.ownAt !== null) this.#loop = m.ownAt - sent.at;
     if (m.gap) this.#shift = sent.shift + SLOT_S - m.gap;
     this.report(0, m, this.#clock(sent.at) + 500 * (TRAIN_S - (m.gap ?? 0)));
   }
 
-  #measure(from, to, own, other, first, most) {
+  async #measure(from, to, own, other, first, most) {
     const { audio } = this;
     const start = Math.max(0, Math.round(from * audio.rate));
-    const samples = audio.since(start).subarray(0, Math.round(to * audio.rate) - start);
-    const m = measureGap(samples, audio.rate, own, other, first, most);
+    const samples = audio.since(start).slice(0, Math.round(to * audio.rate) - start);
+    const m = await this.analyst.measure(samples, audio.rate, own, other, first, most);
     return { ...m, ownAt: m.own.at === undefined ? null : (start + m.own.at) / audio.rate };
   }
 

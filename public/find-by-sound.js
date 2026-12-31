@@ -20,6 +20,8 @@ const DEAF = 6; // 連續幾次量不到，就提醒
 const FRESH_MS = 8000; // 量到的東西顯示多久
 const BESIDE_M = 1.5; // 這麼近時，走一步方向就差很多，不給箭頭
 const NOTE_MS = 10_000; // 結束的原因顯示多久
+const STEP_MS = 500; // 走一步的時間裡
+const STEP_TURN = 25; // 轉了超過幾度，就當作在轉身
 const KEEP_LOG = 400;
 
 const REFUSED = {
@@ -195,7 +197,9 @@ export class FindBySound {
 
   #step() {
     const s = this.#now;
-    if (s?.role === "seek" && s.phase === "on" && s.source) s.tracker.step(this.#turns.read(s.source));
+    if (s?.role !== "seek" || s.phase !== "on" || !s.source) return;
+    if (this.#turns.turned(s.source, STEP_MS) > STEP_TURN) return; // 原地轉身的踏步，沒有往前走
+    s.tracker.step(this.#turns.read(s.source), Date.now());
   }
 
   // ---- 對方這一邊 ----

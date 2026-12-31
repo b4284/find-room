@@ -12,6 +12,7 @@
 //                   ←       gap（第 n 對，它量到的間隔）
 //   （每一對算出一次距離，並且每隔幾秒再送一次 relay，另一台才會繼續）
 import { CODE_BYTES, distance, makeSignals, makeTrain, measureGap, pathAround, TRAIN_S } from "./ranging.js";
+import { Analyst } from "./sound-analyst.js";
 import { deriveCode, newRoomKey } from "./secure.js";
 import { SLOT_S, SoundRelay } from "./sound-relay.js";
 
@@ -40,6 +41,7 @@ export class SoundLink {
   #listening = null; // 對方發起的那一次
   #closed = false;
   #tail = 0;
+  #analyst = new Analyst();
   #relay = null; // 正在輪流發聲的那一次：{ id, relay, take }
 
   /** tell(to, body)：送加密訊息。describe(量到的)：要傳給對方、也留在結果裡的內容 */
@@ -103,6 +105,7 @@ export class SoundLink {
     };
     const relay = new SoundRelay({
       audio,
+      analyst: this.#analyst,
       mine: 0,
       start: audio.time + START_S,
       signals: this.#many(id),
@@ -162,6 +165,7 @@ export class SoundLink {
     this.#closed = true;
     this.#listening = null;
     this.#relay?.relay.stop();
+    this.#analyst.close();
     for (const { no } of this.#waiting.values()) no(new Error("closed"));
   }
 
@@ -178,6 +182,7 @@ export class SoundLink {
     const wait = Math.min(1, Math.max(0, Number(late) || 0)) - audio.latency;
     const relay = new SoundRelay({
       audio,
+      analyst: this.#analyst,
       mine: 1,
       start: audio.time + wait,
       signals: this.#many(id),

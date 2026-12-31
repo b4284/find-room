@@ -28,6 +28,7 @@ const MIN_RATIO = 5; // 最強的峰要比到達前的背景強幾倍，才算�
 const DIRECT_RATIO = 2.6; // 直達聲至少要比背景強幾倍
 const DIRECT_SHARE = 0.12; // 直達聲至少要有最強峰的幾成
 const LOOK_BACK_MS = 45; // 直達聲最多比最強的反射早多久
+const OWN_BACK_MS = 3; // 自己的喇叭離麥克風很近，直達聲幾乎就是最強的
 // 沒有遮擋時，到達後 1.5 毫秒內就會接近最強；被牆或人擋住時，聲音是慢慢變大的。
 // 實測：沒有遮擋的 25 次都在 0.5 以上，8 公尺被擋住的 10 次，兩台中較低的都在 0.36 以下
 const CLEAR_SHARE = 0.42;
@@ -40,10 +41,16 @@ const MIN_AGREE = 3;
 // 走動時，4 個音之間的距離一直在變，要連速度一起找。公尺／秒，正的是遠離
 const MAX_SPEED = 1.65;
 const SPEED_STEP = 0.15;
+const SURER = 1.2; // 換一個速度找直達聲時，要比背景再高一點
+const ARRIVE_MS = 0.25; // 走動時，每個音的直達聲要對齊到這個程度
 const STILL_BONUS = 1.05; // 差不多時當作沒有移動
+
+// 一律兩個往上、兩個往下。走動會讓往上掃的看起來晚到、往下掃的早到，兩種都有才分得出是走動還是距離
+const PATTERNS = [0b0011, 0b0101, 0b0110, 0b1001, 0b1010, 0b1100];
 
 /** 由隨機碼產生先發聲和後發聲的信號 */
 export function makeSignals(code) {
+  const pattern = PATTERNS[code[0] % PATTERNS.length];
   const signal = (flip, offset) => {
     let at = 0;
     return Array.from({ length: COUNT }, (_, k) => {
@@ -52,7 +59,7 @@ export function makeSignals(code) {
         at += SWEEP_S + REST_S + (JITTER_S * (code[i] * 256 + code[i + 1])) / 65536;
       }
       // 兩段聲音同一個位置的方向相反，更不容易認錯
-      return { at, rising: Boolean((code[0] >> k) & 1) !== flip };
+      return { at, rising: Boolean((pattern >> k) & 1) !== flip };
     });
   };
   return [signal(false, 1), signal(true, 1 + 2 * (COUNT - 1))];
@@ -131,7 +138,8 @@ function slips(signal, speed) {
 }
 
 /**
- * 在 [from, to) 找一段聲音的開頭。moving：兩台之間的距離可能正在變，要連速度一起找。
+ * 在 [from, to) 找一段聲音的開頭。moving：找對方的聲音，兩台之間的距離可能正在變，要連速度一起找；
+ * false 是找自己的。
  * 失敗時 error 是空字串（沒聽到）或 "-broken"（對不起來）
  */
 function findTrain(levels, rate, signal, from, to, moving = false) {
@@ -156,18 +164,20 @@ function findTrain(levels, rate, signal, from, to, moving = false) {
     return { speed, tones, sum, top };
   };
   let best = stack(0);
+  const all = [best];
   const still = best.sum[best.top] * STILL_BONUS;
   if (moving) {
     for (let speed = SPEED_STEP; speed <= MAX_SPEED + 0.01; speed += SPEED_STEP) {
       for (const next of [stack(speed), stack(-speed)]) {
+        all.push(next);
         if (next.sum[next.top] > Math.max(still, best.sum[best.top])) best = next;
       }
     }
   }
-  const { tones, sum, top } = best;
+  const { sum, top } = best;
 
   // 背景取「整段」和「到達前一刻」較大的。別人的聲音會讓到達前也變高，不會突然出現一個峰
-  const back = Math.round(LOOK_BACK_MS * ms);
+  const back = Math.round((moving ? LOOK_BACK_MS : OWN_BACK_MS) * ms);
   const before = sum.subarray(Math.max(0, top - back - Math.round(20 * ms)), Math.max(1, top - back));
   const noise = Math.max(background(sum), background(before));
   const db = (x) => Math.round(20 * Math.log10(x));
@@ -176,18 +186,28 @@ function findTrain(levels, rate, signal, from, to, moving = false) {
 
   // 直達聲一定最早到，但可能比反射弱很多，所以取第一個高出背景的峰，不是最強的
   const need = Math.max(DIRECT_RATIO * noise, DIRECT_SHARE * sum[top]);
-  let start = top;
-  for (let i = Math.max(1, top - back); i < top; i++) {
-    if (sum[i] >= need && sum[i] >= sum[i - 1] && sum[i] > sum[i + 1]) {
-      start = i;
-      break;
+  const firstPeak = (sum, need) => {
+    for (let i = Math.max(1, top - back); i < top; i++) if (sum[i] >= need && sum[i] >= sum[i - 1] && sum[i] > sum[i + 1]) return i;
+    return top;
+  };
+  let start = firstPeak(sum, need);
+  let direct = best;
+  let agree = best.speed ? 0 : compareTones(best.tones, from + start, ms);
+  if (agree < MIN_AGREE && moving) {
+    // 最強的常常是反射。走動時每面牆的反射快慢都不同，照它的速度看，直達聲會糊掉，
+    // 所以找出哪個速度讓最早到的那個峰最整齊
+    for (const other of all) {
+      const at = firstPeak(other.sum, SURER * need);
+      const same = Math.abs(at - start) < ms;
+      if (same ? other.sum[at] > direct.sum[start] : at < start) [start, direct] = [at, other];
     }
+    agree = direct.speed ? sameArrival(direct.tones, from + start, ms, noise) : agree;
   }
-  const agree = compareTones(tones, from + start, ms);
   const rise = sum.subarray(start, top + 1).findIndex((v) => v >= RISE_SHARE * sum[top]);
   const arrival = sum.subarray(start, start + Math.ceil(CLEAR_MS * ms) + 1).reduce((a, b) => Math.max(a, b));
   Object.assign(info, {
     agree,
+    speed: Math.round(direct.speed * 100) / 100,
     clear: arrival >= CLEAR_SHARE * sum[top],
     rise: Math.round((rise / ms) * 100) / 100, // 到達後幾毫秒才明顯變大
     lead: Math.round(((top - start) / ms) * 10) / 10, // 直達聲比最強的峰早幾毫秒
@@ -224,6 +244,20 @@ function compareTones(tones, start, ms) {
     if (!aligned && best.alike > 0.6) return 0;
   }
   return agree;
+}
+
+/**
+ * 走動時，每面牆的反射拉開或擠近的程度不同，後面的回音本來就不會一樣，所以只看有幾個音的直達聲
+ * 在該到的時候到。錄音中途掉了一段時，後面的音會對不上
+ */
+function sameArrival(tones, start, ms, noise) {
+  const by = Math.ceil(ARRIVE_MS * ms);
+  return tones.filter(({ level, at }) => {
+    const from = Math.max(0, start + at - by);
+    const near = level.subarray(from, from + 2 * by + 1).reduce((a, b) => Math.max(a, b), 0);
+    const before = level.subarray(Math.max(0, from - Math.round(2 * ms)), from).reduce((a, b) => Math.max(a, b), 0);
+    return near >= 2 * noise && near > before;
+  }).length;
 }
 
 function correlation(a, b) {

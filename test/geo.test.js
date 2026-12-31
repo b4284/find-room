@@ -107,4 +107,7 @@ test("聲音的距離和方向疊到 GPS 上", () => {
   // 有方向：相對於手機的角度，加上手機的朝向
   const both = g.addSound(gps, { meters: 4.2, angle: -100, error: 20 }, 90);
   assert.deepEqual([both.mode, both.bearing, both.dist], ["arrow", 350, 4.2]);
+  // 沒有指南針時，仍然知道在手機的哪一邊
+  const blind = g.addSound(null, { meters: 4.2, angle: -90, error: 20 }, null);
+  assert.equal(g.describeDirection(blind, null), "左邊");
 });

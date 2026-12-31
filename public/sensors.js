@@ -72,10 +72,27 @@ export class Locator {
   };
 }
 
+/** 最近幾秒的角度。量測的結果要一兩秒後才知道，那時要用發聲當時的朝向 */
+class Recent {
+  #list = []; // [時間, 角度]
+
+  push(angle) {
+    const now = Date.now();
+    this.#list.push([now, angle]);
+    while (now - this.#list[0][0] > 8000) this.#list.shift();
+  }
+
+  /** 沒有那麼早的紀錄時是 undefined */
+  at(time) {
+    return this.#list.findLast(([t]) => t <= time)?.[1];
+  }
+}
+
 /** 指南針。heading 為 null 表示沒有（或還沒有）可用的方向。 */
 export class Compass {
   heading = null;
   denied = false;
+  recent = new Recent();
   asked = 0; // 問過幾次。問了又被拒，代表瀏覽器不會再跳出詢問
 
   constructor(onChange) {
@@ -117,6 +134,7 @@ export class Compass {
     // 平滑化，避免指針抖動
     this.heading =
       this.heading === null ? norm360(raw) : norm360(this.heading + 0.25 * norm180(raw - this.heading));
+    this.recent.push(this.heading);
     this.onChange();
   };
 }
@@ -147,7 +165,7 @@ export class ScreenAwake {
  */
 export class TurnSensor {
   #gyro = null;
-  #past = []; // 最近幾秒的陀螺儀角度：[時間, 角度]
+  #recent = new Recent();
 
   constructor(compass) {
     this.compass = compass;
@@ -155,9 +173,7 @@ export class TurnSensor {
       // iPhone 的 alpha 也是相對角度，指南針在另一個欄位
       if (e.alpha === null || e.absolute) return;
       this.#gyro = norm360(headingFromOrientation(e.alpha, e.beta, e.gamma) + (screen.orientation?.angle ?? 0));
-      const now = Date.now();
-      this.#past.push([now, this.#gyro]);
-      while (now - this.#past[0][0] > 5000) this.#past.shift();
+      this.#recent.push(this.#gyro);
     });
   }
 
@@ -165,10 +181,15 @@ export class TurnSensor {
     return this.#gyro !== null ? "gyro" : this.compass.heading !== null ? "compass" : null;
   }
 
-  /** at：要哪個時間的角度，預設是現在。只有陀螺儀留有紀錄 */
+  /** at：要哪個時間的角度，預設是現在 */
   read(source, at) {
-    if (source !== "gyro") return this.compass.heading;
-    return (at && this.#past.findLast(([t]) => t <= at)?.[1]) ?? this.#gyro;
+    const [now, recent] = source === "gyro" ? [this.#gyro, this.#recent] : [this.compass.heading, this.compass.recent];
+    return (at && recent.at(at)) ?? now;
+  }
+
+  /** 最近 ms 毫秒轉了幾度 */
+  turned(source, ms) {
+    return Math.abs(norm180(this.read(source) - this.read(source, Date.now() - ms)));
   }
 }
 

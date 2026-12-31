@@ -54,14 +54,15 @@ export function relate(me, them, now) {
 /**
  * 把聲音量到的疊到 GPS 算出的關係上。gps：relate() 的結果，可以是 null；sound：FindBySound.view() 的結果。
  * 聲音還沒有距離時照舊。有距離沒方向時，GPS 的方向可信就沿用，否則是 ring：在這個距離的圈上，不知道哪一邊。
+ * 聲音的方向是相對於手機的，沒有指南針也能用，這時 bearing 是和手機頂部的夾角，relative 是 true。
  */
 export function addSound(gps, sound, heading) {
   if (!sound || sound.meters === null) return gps;
   const dist = sound.meters;
   const base = { dist, fresh: true, sound: true };
-  if (sound.angle !== null && heading !== null) {
+  if (sound.angle !== null) {
     const spread = sound.error;
-    return { ...base, mode: "arrow", spread, radius: Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360(heading + sound.angle) };
+    return { ...base, mode: "arrow", spread, radius: Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360((heading ?? 0) + sound.angle), relative: heading === null };
   }
   if (gps && gps.mode !== "near" && gps.fresh) return { ...gps, ...base, mode: gps.mode, radius: 0.5 };
   return { ...base, mode: "ring", spread: 180, radius: 0, bearing: 0 };
@@ -120,6 +121,7 @@ const RELATIVE = ["正前方", "右前方", "右邊", "右後方", "正後方", 
 export function describeDirection(r, heading) {
   if (r.mode === "ring") return "方向還不知道";
   if (r.mode === "near") return r.radius > POOR_ACC ? "方向不確定" : "就在附近";
+  if (r.relative) heading = 0;
   const words = heading === null ? COMPASS : RELATIVE;
   const word = words[Math.round(norm360(r.bearing - (heading ?? 0)) / 45) % 8];
   if (r.mode === "arrow") return heading === null ? `${word}方` : word;

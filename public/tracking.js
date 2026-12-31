@@ -57,11 +57,14 @@ export class Tracker {
   #x = 0; // 走到哪裡了，單位是步，y 是 turn = 0 的方向
   #y = 0;
   #steps = 0;
+  #path = []; // 每一步之後在哪裡：{ at, x, y, steps }
   #sure = false;
   #last = null; // 上一次算出的方向
 
-  /** 走了一步。turn：手機的朝向，當作走的方向 */
-  step(turn) {
+  /** 走了一步。turn：手機的朝向，當作走的方向。at：什麼時候，毫秒 */
+  step(turn, at) {
+    this.#path.push({ at, x: this.#x, y: this.#y, steps: this.#steps }); // 走這一步之前
+    if (this.#path.length > 40) this.#path.shift();
     this.#x += Math.sin(rad(turn));
     this.#y += Math.cos(rad(turn));
     this.#steps++;
@@ -71,7 +74,10 @@ export class Tracker {
     return this.#steps;
   }
 
-  /** 量到一次距離。at：什麼時候，毫秒 */
+  /**
+   * 量到一次距離。at：發聲的時候，毫秒。等錄完、算完、對方回覆，通常已經過了一兩秒，
+   * 所以用當時的位置，不是現在的
+   */
   add({ turn, meters, blocked, at }) {
     // 如果一直朝手機的朝向走，每秒走 1 公尺，會走到哪裡
     const before = this.#points.at(-1);
@@ -79,7 +85,8 @@ export class Tracker {
     const middle = before ? before.turn + norm180(turn - before.turn) / 2 : turn;
     const gx = (before?.gx ?? 0) + seconds * Math.sin(rad(middle));
     const gy = (before?.gy ?? 0) + seconds * Math.cos(rad(middle));
-    this.#points.push({ turn, meters, blocked, at, x: this.#x, y: this.#y, gx, gy, steps: this.#steps });
+    const { x, y, steps } = this.#path.find((p) => p.at > at) ?? { x: this.#x, y: this.#y, steps: this.#steps };
+    this.#points.push({ turn, meters, blocked, at, x, y, gx, gy, steps });
     if (this.#points.length > KEEP) this.#points.shift();
   }
 
@@ -118,7 +125,11 @@ export class Tracker {
     const angles = 360 / ANGLE;
     // 沒有數到步時，步伐長短沒有差別。沒數到的走動，也不必再配上各種步伐
     const bodies = points[0].steps === this.#steps ? BODIES.filter((b) => b.stride === 0) : BODIES;
-    const ways = bodies.flatMap((body) => HIDDEN.filter((h) => !h.walk || !body.stride).map((h) => ({ ...body, ...h })));
+    // 有走和沒走各佔一半，不受各試了幾種步伐影響：原地轉身的踏步也常被數成步
+    const still = bodies.filter((b) => !b.stride).length;
+    const ways = bodies.flatMap((body) =>
+      HIDDEN.filter((h) => !h.walk || !body.stride).map((h) => ({ ...body, ...h, chance: h.chance / (body.stride ? bodies.length - still : still) })),
+    );
     const logs = new Float64Array(ways.length * angles * count);
     const steps = points.map((p) => this.#steps - p.steps);
     const ages = points.map((p) => Math.max(0, now - p.at) / 1000);

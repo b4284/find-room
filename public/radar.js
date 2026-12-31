@@ -48,6 +48,7 @@ export function drawRadar(items, heading, onPick) {
   $("range-half").textContent = label(range / 2);
   $("range-full").textContent = label(range);
   const [nx, ny] = at(-(heading ?? 0), R + 15);
+  $("north").toggleAttribute("hidden", Boolean(focus?.rel.relative)); // 上方是手機的前方，不是北方
   $("north").setAttribute("transform", `translate(${nx.toFixed(1)} ${ny.toFixed(1)})`);
 
   const seen = new Set();

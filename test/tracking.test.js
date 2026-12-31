@@ -119,3 +119,31 @@ test("走動卻沒數到步時，不會把走動當成轉身而指錯方向", ()
   assert.ok(shown > 50, `只有 ${shown} 次有方向`);
   assert.ok(wrong <= shown * 0.08, `${shown} 次裡有 ${wrong} 次指錯`);
 });
+
+test("結果晚兩秒才算出來時，用發聲當時的位置", () => {
+  // 朝 0 度走，對方在正前方 6 公尺。每次量測都在兩秒、大約 4 步之後才收到
+  const late = [];
+  const tracker = new Tracker();
+  let error = 0;
+  let count = 0;
+  let turn = 0;
+  let y = 0;
+  for (let i = 0; i < 300; i++) {
+    const at = i * 100;
+    turn += 6;
+    const walking = i % 100 >= 60 && y < 3.5;
+    if (walking && i % 5 === 0) {
+      y += 0.6;
+      tracker.step(0, at);
+    }
+    const [px, py] = [0.4 * Math.sin(rad(turn)), y + 0.4 * Math.cos(rad(turn))];
+    if (i % 7 === 6) late.push({ turn, meters: Math.hypot(px, 6 - py), blocked: false, at });
+    if (late[0]?.at <= at - 2000) tracker.add(late.shift());
+    const guess = i % 7 === 6 && tracker.estimate(at);
+    if (!guess?.sure) continue;
+    count++;
+    error = Math.max(error, Math.abs(norm180(guess.turn)));
+  }
+  assert.ok(count > 10, `只有 ${count} 次有方向`);
+  assert.ok(error < 30, `最多差 ${Math.round(error)} 度`);
+});

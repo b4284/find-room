@@ -42,10 +42,10 @@ test("兩台的取樣率不同也能量", () => {
   near(measure(3, 6, { rate: { A: 44100, B: 48000 } }).meters, 3);
 });
 
-test("走動時大約一半量得到，量到的誤差在 20 公分內", () => {
-  for (const speed of [-1.1, 0.6]) {
+test("走動時多半量得到，誤差在 20 公分內", () => {
+  for (const speed of [-1.1, 0.6, 1.1]) {
     const got = [1, 2, 3, 4, 5, 6].map((seed) => measure(4, seed * 7 + 1, { speed }).meters).filter((m) => m !== null);
-    assert.ok(got.length >= 2, `${speed} 公尺／秒只量到 ${got.length} 次`);
+    assert.ok(got.length >= 5, `${speed} 公尺／秒只量到 ${got.length} 次`);
     for (const m of got) near(m, 4, 0.2);
   }
 });
