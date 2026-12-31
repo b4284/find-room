@@ -302,6 +302,7 @@ function startRoom(name, opening) {
   $("call").onclick = () => {
     const { id } = $("call").dataset;
     if (peers.get(id)?.beacon === "called") return sendMessage(id, { kind: "hush" });
+    if (bySound.seeking === id) bySound.stop(); // 用聲音找的時候，對方的手機不會發光發聲
     if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: false };
     scheduleRender();
   };
@@ -384,7 +385,7 @@ function startRoom(name, opening) {
       main = "";
       detail = total ? "" : "按「邀請」，讓朋友掃 QR code 進來";
     } else {
-      top = p.rel ? `${p.name}，${describeDirection(p.rel, heading)}` : p.name;
+      top = p.rel && p.rel.mode !== "ring" ? `${p.name}，${describeDirection(p.rel, heading)}` : p.name;
       main = p.rel ? describeDistance(p.rel) : "等待定位…";
       if (p.rel?.sound) main = p.sound.blocked ? `繞過來約 ${Math.round(p.rel.dist)} 公尺` : `約 ${p.rel.dist.toFixed(1)} 公尺`;
       detail = status(p, now, true);
@@ -409,6 +410,7 @@ function startRoom(name, opening) {
     button.setAttribute("aria-pressed", on);
     button.textContent = on ? "關掉聲音" : "用聲音找（15 公尺內）";
     $("sound-status").hidden = !p?.sound;
+    $("sound-status").className = p?.sound?.trend ?? "";
     const text = p?.sound?.text ?? "";
     if ($("sound-status").textContent !== text) $("sound-status").textContent = text;
     $("sound-log").hidden = !bySound.log.length;

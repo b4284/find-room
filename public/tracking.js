@@ -18,7 +18,7 @@ const MIN_POINTS = 5;
 const RESTART_S = 20; // 這麼久沒有量到，就重新開始
 export const MAX_ERROR = 30; // 誤差範圍在這個角度內，才開始給方向
 const KEEP_ERROR = 40; // 給了之後，超過這個角度才收回，免得箭頭閃爍
-const ROUGH_ERROR = 80; // 還不到箭頭的程度，但在這個角度內，可以先說大概在哪一邊
+const ROUGH_ERROR = 60; // 還不到箭頭的程度，但在這個角度內，可以先說大概在哪一邊
 const SURE = 0.9; // 誤差範圍要涵蓋的機會
 const ANGLE = 6; // 統計方向的間隔，度
 const MISS = 0.4; // 最近三次裡，有兩次和推算的差超過幾公尺，就是還沒跟上，不給方向
@@ -134,7 +134,7 @@ export class Tracker {
 
   /**
    * 對方現在在哪裡：{ turn: 方向, error: 左右各可能差幾度, sure: 方向能不能用, meters: 離身體多遠,
-   * moving: 正在走的機會 }。還不能用時，rough 表示大概在那一邊。方向和手機朝向用同一個起點。
+   * moving: 正在走的機會, chances: 每 ANGLE 度各有多少機會 }。還不能用時，rough 表示大概在那一邊。方向和手機朝向用同一個起點。
    * 資料太少時是 null。
    */
   estimate() {
@@ -160,6 +160,7 @@ export class Tracker {
       rough: follows && !this.#sure && found.error <= ROUGH_ERROR,
       meters: meters / total,
       moving: Math.round((100 * moving) / total) / 100,
+      chances: chance.map((c) => c / total),
     };
   }
 
@@ -215,6 +216,16 @@ export class Tracker {
   #noise() {
     return Math.sqrt(-2 * Math.log(1 - this.#random())) * Math.cos(2 * Math.PI * this.#random());
   }
+}
+
+const SIDES = ["front", "right", "back", "left"];
+
+/** 對方最可能在前後左右哪一邊，機會不到一半時是 null。chances：estimate() 給的。turn：手機現在的朝向 */
+export function sideOf(chances, turn) {
+  const sides = [0, 0, 0, 0];
+  chances.forEach((chance, i) => (sides[Math.round(norm360((i + 0.5) * ANGLE - turn) / 90) % 4] += chance));
+  const best = sides.indexOf(Math.max(...sides));
+  return sides[best] > 0.5 ? SIDES[best] : null;
 }
 
 /** 涵蓋 SURE 的機會、最窄的一段方向。左右兩邊都有可能時會很寬 */

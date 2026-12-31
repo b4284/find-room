@@ -7,12 +7,12 @@
 //   （用 SoundLink 的 follow，不停輪流發聲）
 //   sound-end       ↔       任一方關掉
 import { norm180 } from "./geo.js";
-import { median } from "./ranging.js";
 import { newRoomKey } from "./secure.js";
 import { StepCounter, TurnSensor } from "./sensors.js";
 import { canUseSound, micProblem, SoundAudio } from "./sound-audio.js";
 import { SoundLink } from "./sound-link.js";
-import { Tracker } from "./tracking.js";
+import { sideOf, Tracker } from "./tracking.js";
+import { advise, Trend } from "./trend.js";
 
 const ASK_MS = 45_000; // 等對方按同意
 const IDLE_MS = 30_000; // 這麼久沒有收到對方的量測，就關掉麥克風
@@ -20,9 +20,7 @@ const LOST_MS = 20_000; // 這麼久沒有回應，就當作對方離開了
 const DEAF = 6; // 連續幾次量不到，就提醒
 const FRESH_MS = 8000; // 量到的東西顯示多久
 const BESIDE_M = 1.5; // 這麼近時，走一步方向就差很多，不給箭頭
-const TREND_MS = 4000; // 看最近多久的距離變化
-const TREND_M = 0.5; // 至少變多少才說
-const TREND_TURN = 45; // 這段時間手機最多轉幾度
+const AHEAD = 60; // 對方在前方這個角度內時，往前走應該會變近
 const NOTE_MS = 10_000; // 結束的原因顯示多久
 const STEP_MS = 500; // 走一步的時間裡
 const STEP_TURN = 25; // 轉了超過幾度，就當作在轉身
@@ -129,7 +127,8 @@ export class FindBySound {
 
   /**
    * 要顯示在方向儀上的東西。沒有開聲音，也沒有剛結束的原因時是 null。
-   * { text, meters, blocked, angle, error }：meters 是量到的距離；angle 是相對於手機現在的朝向，
+   * { text, trend, meters, blocked, angle, error }：text 是下一步怎麼走；trend 是 "closer"（正在變近）
+   * 或 "farther"（變遠），看不出來時沒有；meters 是量到的距離；angle 是相對於手機現在的朝向，
    * error 是左右可能差幾度，rough 表示只知道大概在那一邊。沒有把握的欄位就是 null。
    */
   view(partner, now = Date.now()) {
@@ -145,24 +144,23 @@ export class FindBySound {
       return { ...nothing, text: deaf ? `聽不到${s.name}的手機。兩支都調到最大聲，停一下，或走近一點` : `正在聽${s.name}的手機…` };
     }
     const seen = { ...nothing, meters: s.last.meters, blocked: s.last.blocked };
-    if (s.last.meters < BESIDE_M) return { ...seen, text: "就在旁邊，看看四周" };
-    if (!s.source) return { ...seen, text: "聲音量到的距離。這台沒有方向感應器，算不出方向" };
-    const trend = this.#trend(s);
-    if (!s.found) return { ...seen, text: trend || (s.hadFound ? "方向不夠準了。站在原地，慢慢轉一圈" : "站在原地，慢慢轉一圈，就能看出方向") };
-    return {
-      ...seen,
-      angle: norm180(s.found.turn - this.#turns.read(s.source)),
-      error: s.found.error,
-      rough: s.found.rough,
-      text: trend + (s.found.rough ? "大概在這一邊，再慢慢轉一轉會更準" : `聲音量到的，方向左右可能差 ${s.found.error} 度`),
-    };
+    if (s.last.meters < BESIDE_M) return { ...seen, text: `就在旁邊，看看四周。找不到，就請${s.name}的手機發光發聲` };
+    const turn = s.source && this.#turns.read(s.source);
+    const trend = s.trend.now(turn, now);
+    const shown = trend.way ? { ...seen, trend: trend.way } : seen;
+    const angle = s.found && norm180(s.found.turn - turn);
+    // 說在前方，走過去卻變遠，就是推算錯了
+    const wrong = trend.way === "farther" && Math.abs(angle) < AHEAD;
+    if (!s.found || wrong) return { ...shown, text: advise(trend, wrong || !s.chances ? null : sideOf(s.chances, turn), null) };
+    const text = advise(trend, sideOf(s.chances, turn), s.found.rough ? "sector" : "arrow");
+    return { ...shown, angle, error: s.found.error, rough: s.found.rough, text };
   }
 
   // ---- 尋找的一邊 ----
 
   async #seek(s) {
     clearTimeout(this.#timer);
-    Object.assign(s, { phase: "on", tracker: new Tracker(), source: this.#turns.source, failed: 0, last: null, found: null, trail: [] });
+    Object.assign(s, { phase: "on", tracker: new Tracker(), source: this.#turns.source, failed: 0, last: null, found: null, chances: null, trend: new Trend() });
     this.onChange();
     let heard = Date.now();
     while (s === this.#now) {
@@ -189,27 +187,17 @@ export class FindBySound {
     if (!r.error && s.source) s.tracker.add({ turn, meters: r.meters, blocked: r.blocked, at });
     const guess = s.source ? s.tracker.estimate() : null;
     s.found = guess?.sure || guess?.rough ? guess : null;
-    s.hadFound ||= Boolean(guess?.sure);
+    s.chances = guess?.chances;
     if (!r.error) {
       // 推算的距離比較穩，但走動時會慢半拍。量到的只會偏遠不會偏近，所以剛量到更近的就相信它
       const meters = r.blocked ? r.around : Math.min(guess?.meters ?? Infinity, r.meters + 0.3);
       s.last = { at: now, blocked: r.blocked, meters: Math.max(0, meters) };
-      if (!r.blocked) s.trail = [...s.trail.filter((p) => at - p.at < TREND_MS), { at, turn, meters: r.meters }];
+      if (!r.blocked) s.trend.add({ at, turn, meters: r.meters });
     }
     const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10, sure: g.sure || undefined, rough: g.rough || undefined, moving: g.moving };
-    this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, shake: this.#steps.shake, ...r, guess: short(guess) });
+    this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, shake: this.#steps.shake, ...r, guess: short(guess), trend: r.error ? undefined : s.trend.now(turn, now).way ?? undefined });
     if (this.log.length > KEEP_LOG) this.log.shift();
     this.onChange();
-  }
-
-  /** 最近幾秒是變近還是變遠。手機轉了很多時，距離本來就會變，不算 */
-  #trend({ trail }) {
-    const [first] = trail;
-    const last = trail.at(-1);
-    if (trail.length < 4 || last.at - first.at < TREND_MS / 2) return "";
-    if (trail.some((p) => p.turn !== null && Math.abs(norm180(p.turn - first.turn)) > TREND_TURN)) return "";
-    const change = median(trail.slice(-2).map((p) => p.meters)) - median(trail.slice(0, 2).map((p) => p.meters));
-    return Math.abs(change) < TREND_M ? "" : change < 0 ? "正在變近。" : "正在變遠。";
   }
 
   #step() {

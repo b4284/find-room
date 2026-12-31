@@ -1,12 +1,12 @@
 :root {
   color-scheme: light dark;
   --bg: #f3f5f1; --panel: #fff; --ink: #12201a; --muted: #56645c; --line: #ccd5cd;
-  --accent: #0b6b4f; --on-accent: #fff; --warn-bg: #fff0cc; --warn-ink: #553c00; --stale: #7c8781;
+  --accent: #0b6b4f; --on-accent: #fff; --warn-bg: #fff0cc; --warn-ink: #553c00; --stale: #7c8781; --far: #a33a00;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #101512; --panel: #1a211d; --ink: #edf3ee; --muted: #a3b1a8; --line: #36423b;
-    --accent: #5fd3a8; --on-accent: #06231a; --warn-bg: #3d3010; --warn-ink: #ffe2a0; --stale: #8b978f;
+    --accent: #5fd3a8; --on-accent: #06231a; --warn-bg: #3d3010; --warn-ink: #ffe2a0; --stale: #8b978f; --far: #ffb07a;
   }
 }
 * { box-sizing: border-box; }
@@ -100,7 +100,9 @@ dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
 /* 要求減少動態效果的人：持續亮著，不閃 */
 @media (prefers-reduced-motion: reduce) { #beacon { background: #ffe83d; } }
 
-#sound-status { color: var(--accent); font-weight: 600; }
+#sound-status { font-size: 20px; line-height: 1.35; font-weight: 700; margin: 2px 0 6px; text-wrap: balance; }
+#sound-status.closer { color: var(--accent); }
+#sound-status.farther { color: var(--far); }
 #by-sound { margin-top: 10px; }
 #by-sound[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 #sound-log { width: 100%; margin-top: 8px; }
