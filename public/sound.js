@@ -2,15 +2,19 @@
 import { Connection } from "./connection.js";
 import { setupInvite } from "./invite.js";
 import { newRoomCode, ROOM_CODE } from "./protocol.js";
-import { chirps, CODE_BYTES, coded, distance, makeTrain, measureGap, median } from "./ranging.js";
+import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap } from "./ranging.js";
 import { deriveCode, isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, ScreenAwake } from "./sensors.js";
 import { SoundAudio } from "./sound-audio.js";
 import { VERSION } from "./version.js";
 
-const ROUNDS = 6; // 固定音和隨機音輪流，各 3 次
+// 沒量到就自動再試，量到 5 次為止
+const ENOUGH = 5;
+const MAX_ROUNDS = 10;
+const GIVE_UP = 4; // 一開始連續幾次都沒量到，就不再試
 const REPLY_MS = 4000;
 const MAX_METERS = 60;
+const POSES = { bottom: "底部", top: "頂部", screen: "螢幕", back: "背面" };
 
 const $ = (id) => document.getElementById(id);
 $("version").textContent = `版本 ${VERSION}`;
@@ -193,24 +197,26 @@ function startLab(audio, room) {
     const [to] = peers.keys();
     if (busy || !to) return;
     setBusy(true);
-    for (let i = 0; i < ROUNDS; i++) {
-      $("status").textContent = `量測中，第 ${i + 1} 次，共 ${ROUNDS} 次。請保持安靜，不要移動。`;
+    let good = 0;
+    for (let i = 1; i <= MAX_ROUNDS; i++) {
+      $("status").textContent = `量測中，已量到 ${good} 次，目標 ${ENOUGH} 次。請保持安靜，不要移動。`;
       const id = newRoomKey();
-      const random = i % 2 === 1;
-      const result = { actual, random, ...(await oneRound(to, id, random)) };
+      const result = { actual, ...(await oneRound(to, id)) };
+      if (!result.error) good++;
       record(result);
-      await tell(to, { kind: "result", id, result, last: i === ROUNDS - 1 || result.error === "no-reply" });
-      if (result.error === "no-reply") break;
+      const last = good === ENOUGH || i === MAX_ROUNDS || (i === GIVE_UP && !good) || result.error === "no-reply";
+      await tell(to, { kind: "result", id, result, last });
+      if (last) break;
     }
     finish();
   }
 
-  async function oneRound(to, id, random) {
+  async function oneRound(to, id) {
     try {
       const from = audio.now;
-      const [own, other] = await signals(id, random);
+      const [own, other] = await signals(id);
       const ready = reply("listening", id);
-      await tell(to, { kind: "listen", id, random });
+      await tell(to, { kind: "listen", id });
       await ready;
       await audio.play(makeTrain(audio.rate, own));
       const heard = reply("heard", id);
@@ -230,11 +236,11 @@ function startLab(audio, room) {
 
   // ---- 量測：另一台 ----
 
-  async function listen(from, { id, random }) {
+  async function listen(from, { id }) {
     if (busy && !listening) return; // 自己正在發起量測
     setBusy(true);
     $("status").textContent = "量測中。請保持安靜，不要移動。";
-    listening = { id, from: audio.now, signals: signals(id, random === true) };
+    listening = { id, from: audio.now, signals: signals(id) };
     clearTimeout(listen.timer);
     listen.timer = setTimeout(finish, 4 * REPLY_MS); // 對方中途離開時恢復
     await listening.signals;
@@ -251,11 +257,9 @@ function startLab(audio, room) {
     await tell(from, { kind: "heard", id, mine });
   }
 
-  /** 這一輪先發聲和後發聲的信號。隨機音由房間金鑰和這一輪的編號算出，每次都不同 */
-  async function signals(id, random) {
-    if (!random) return [chirps(true), chirps(false)];
-    const code = (order) => deriveCode(roomKey, `find-room sound|${id}|${order}`, CODE_BYTES);
-    return [coded(await code("first")), coded(await code("second"))];
+  /** 這一輪先發聲和後發聲的信號，由房間金鑰和這一輪的編號算出，每次都不同 */
+  async function signals(id) {
+    return makeSignals(await deriveCode(roomKey, `find-room sound|${id}`, CODE_BYTES));
   }
 
   // ---- 畫面 ----
@@ -289,26 +293,35 @@ function startLab(audio, room) {
   function record(result) {
     log.push(result);
     $("results").hidden = false;
+    // 距離和拿法都相同的放在同一列
+    const groups = new Map();
+    for (const r of log) {
+      const key = `${String(r.actual).padStart(8)}|${r.mine?.pose}|${r.theirs?.pose}`;
+      groups.set(key, [...(groups.get(key) ?? []), r]);
+    }
     $("rows").replaceChildren(
-      ...[...new Set(log.map((r) => r.actual))]
-        .sort((a, b) => a - b)
-        .map((actual) => {
-          const row = document.createElement("tr");
-          const head = document.createElement("td");
-          head.textContent = `${actual} m`;
-          row.append(head, ...[false, true].map((random) => cell(log.filter((r) => r.actual === actual && r.random === random))));
-          return row;
-        }),
+      ...[...groups.keys()].sort().map((key) => {
+        const rounds = groups.get(key);
+        const [{ actual, mine, theirs }] = rounds;
+        const got = rounds.filter((r) => !r.error).map((r) => r.meters);
+        const best = combine(got);
+        const row = document.createElement("tr");
+        row.append(
+          cell(`${actual} m`, `${POSES[mine?.pose] ?? "–"}／${POSES[theirs?.pose] ?? "–"}`),
+          cell(best === null ? "不確定" : `${best.toFixed(2)} m`, got.map((m) => m.toFixed(2)).join("、")),
+          cell(`${got.length}/${rounds.length}`),
+        );
+        return row;
+      }),
     );
   }
 
-  function cell(rounds) {
+  function cell(main, detail = "") {
     const td = document.createElement("td");
-    const got = rounds.filter((r) => !r.error).map((r) => r.meters);
     const big = document.createElement("b");
-    big.textContent = got.length ? median(got).toFixed(2) : "–";
+    big.textContent = main;
     const small = document.createElement("small");
-    small.textContent = rounds.map((r) => (r.error ? "✕" : r.meters.toFixed(2))).join("、");
+    small.textContent = detail;
     td.append(big, small);
     return td;
   }
@@ -317,7 +330,7 @@ function startLab(audio, room) {
     const [peer] = peers.values();
     const text = [
       `聲音測距 ${VERSION} ${new Date().toISOString()}`,
-      "mine 是發起量測的一台，theirs 是另一台。own／other 是收到自己／對方的聲音，level 是音量 dB，heading 是指南針角度",
+      "mine 是發起量測的一台，theirs 是另一台。own／other 是收到自己／對方的聲音，level 是音量 dB，pose 是哪一面朝對方，heading 是指南針角度",
       `本機 ${deviceInfo(audio)}`,
       `對方 ${peer?.info ?? "已離線"}`,
       ...log.map((r) => JSON.stringify(r)),
@@ -342,14 +355,15 @@ function explain({ error, theirs, mine }) {
   if (mine?.working === false || theirs?.working === false) return "其中一台的麥克風或聲音被系統暫停了，請重新整理。";
   if (error.endsWith("-broken")) return "聲音不連續，可能是錄音中斷，或旁邊有別的聲音。請再量一次。";
   if (error.endsWith("-own")) return "其中一台錄不到自己的聲音。請調高音量，或換瀏覽器試試。";
-  if (error.endsWith("-other")) return "錄不到另一台的聲音。請調高音量或靠近一點。";
+  if (error.endsWith("-other")) return "錄不到另一台的聲音。請讓兩台的底部朝向對方，調高音量，或靠近一點。";
   return error;
 }
 
 /** 一台量到的結果，連同方向、音量和判斷原因要用的數字 */
 function summary(audio, { gap, error, own, other }) {
-  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree };
-  return { gap, error, own: brief(own), other: brief(other), heading: heading(), rate: audio.rate, working: audio.working };
+  const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, lead: t.lead };
+  const shape = other?.shape;
+  return { gap, error, own: brief(own), other: other && { ...brief(other), shape }, pose: $("pose").value, heading: heading(), rate: audio.rate, working: audio.working };
 }
 
 /** 對方送來的內容格式不對時，當作沒量到 */
@@ -360,7 +374,7 @@ function cleanGap(raw) {
 
 function cleanResult(raw) {
   const error = raw?.error ? String(raw.error) : Number.isFinite(raw?.meters) ? undefined : "range";
-  return { ...raw, error, actual: Number(raw?.actual) || 0, random: raw?.random === true };
+  return { ...raw, error, actual: Number(raw?.actual) || 0 };
 }
 
 function deviceInfo(audio) {

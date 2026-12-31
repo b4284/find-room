@@ -6,83 +6,83 @@
 // 只用到各自錄音裡的時間差，所以兩台的時鐘不必同步，播放延遲也會抵消。
 // 方法來自 BeepBeep（Peng 等人，SenSys 2007）。
 
+// 一段聲音有 4 個掃頻音。每個往上掃或往下掃、隔多久發，都由隨機碼決定，所以別的房間不會
+// 對得上，外人也無法預先假造。掃頻音本身不隨機：換成隨機編碼的話，室內回音會讓雜訊高出很多，
+// 蓋掉較弱的直達聲。
 const LOW_HZ = 2000;
-const HIGH_HZ = 6000;
-const PULSE_S = 0.05;
-// 每個短音從第幾秒開始。間隔故意不同，錄音掉了一段時才不會錯開一整個音，差出 34 公尺
-const STARTS_S = [0, 0.2, 0.41, 0.63];
-const COUNT = STARTS_S.length;
-/** 一段聲音（連續 4 個短音）的長度 */
-export const TRAIN_S = STARTS_S.at(-1) + PULSE_S;
-
-const MID_HZ = (LOW_HZ + HIGH_HZ) / 2;
-const CHIPS = 200; // 編碼信號每個短音分成幾格，每格 0.25 毫秒，占用的頻段和掃頻音差不多
-/** 一段編碼信號要幾個 byte 的隨機碼 */
-export const CODE_BYTES = (CHIPS * COUNT) / 8;
+const HIGH_HZ = 10000; // 頻段越寬，越分得開直達聲和只多走幾十公分的反射
+const SWEEP_S = 0.1;
+const COUNT = 4;
+const REST_S = 0.1; // 兩個音之間至少隔多久，最多再加 JITTER_S
+const JITTER_S = 0.08;
+/** 一段聲音最長多久 */
+export const TRAIN_S = COUNT * SWEEP_S + (COUNT - 1) * (REST_S + JITTER_S);
+/** 一輪需要幾個 byte 的隨機碼：掃的方向，加上兩段聲音各 3 個間隔 */
+export const CODE_BYTES = 1 + 2 * 2 * (COUNT - 1);
 
 const SPEED = 344.5; // 公尺／秒，約 22°C。氣溫差 10°C，距離差約 2%
-const SELF_M = 0.12; // 喇叭到自己麥克風的距離，兩台平均。手機大多 10 到 15 公分
+const SELF_M = 0.12; // 喇叭到自己麥克風的距離，兩台平均
 
-const MIN_RATIO = 4.5; // 要比背景強幾倍才算聽到。模擬中，別人的信號最多 3.6 倍
-const FIRST_PATH = 0.35; // 直達聲可能比反射弱，達到最強峰的幾成就採用
-const NOT_NOISE = 3.3; // 比背景強這麼多倍，才可能是直達聲
-const LOOK_BACK_S = 0.02; // 直達聲最多比最強的反射早多久
-const AGREE_S = 0.0003; // 每個短音的位置要一致到這個程度（約 10 公分）
-const SLIP_S = 0.03;
-const AGREE_LEVEL = 0.5; // 在那個位置，至少要有平均強度的幾成
+// 以下門檻用模擬的房間（回音、弱的直達聲、雜音、錄音中斷、別人的聲音）調出來
+const MIN_RATIO = 5; // 最強的峰要比到達前的背景強幾倍，才算聽到
+const DIRECT_RATIO = 2.6; // 直達聲至少要比背景強幾倍
+const DIRECT_SHARE = 0.12; // 直達聲至少要有最強峰的幾成
+const LOOK_BACK_MS = 45; // 直達聲最多比最強的反射早多久
+const SAME_MS = 0.35; // 4 個音的回音輪廓要對齊到這個程度（約 12 公分）
 const MIN_AGREE = 3;
 
-// 信號是 4 個短音（pulses），每個短音用「第 t 秒的相位」表示。兩種信號：
-// - 掃頻音：固定不變，誰都一樣。先發聲的用上升音，後發聲的用下降音
-// - 編碼信號：每次都不同，要知道隨機碼才產生得出來，也才認得出來
-
-export function chirps(rising) {
-  const slope = (HIGH_HZ - LOW_HZ) / PULSE_S;
-  const pulse = (t) => 2 * Math.PI * (rising ? LOW_HZ * t + (slope / 2) * t * t : HIGH_HZ * t - (slope / 2) * t * t);
-  // smooth：比對時頭尾放輕，可以壓低掃頻音主峰旁的假峰
-  return { pulses: Array(COUNT).fill(pulse), smooth: true };
+/** 由隨機碼產生先發聲和後發聲的信號 */
+export function makeSignals(code) {
+  const signal = (flip, offset) => {
+    let at = 0;
+    return Array.from({ length: COUNT }, (_, k) => {
+      if (k > 0) {
+        const i = offset + 2 * (k - 1);
+        at += SWEEP_S + REST_S + (JITTER_S * (code[i] * 256 + code[i + 1])) / 65536;
+      }
+      // 兩段聲音同一個位置的方向相反，更不容易認錯
+      return { at, rising: Boolean((code[0] >> k) & 1) !== flip };
+    });
+  };
+  return [signal(false, 1), signal(true, 1 + 2 * (COUNT - 1))];
 }
 
-/** code：CODE_BYTES 個隨機 byte。每一格依隨機碼決定要不要反相 */
-export function coded(code) {
-  const pulses = Array.from({ length: COUNT }, (_, k) => (t) => {
-    const i = k * CHIPS + Math.min(CHIPS - 1, Math.floor((t / PULSE_S) * CHIPS));
-    return 2 * Math.PI * MID_HZ * t + Math.PI * ((code[i >> 3] >> (i & 7)) & 1);
-  });
-  return { pulses, smooth: false };
+/** 掃頻音第 t 秒的相位 */
+function phase(t, rising) {
+  const slope = (HIGH_HZ - LOW_HZ) / SWEEP_S;
+  return 2 * Math.PI * (rising ? LOW_HZ * t + (slope / 2) * t * t : HIGH_HZ * t - (slope / 2) * t * t);
 }
 
 /** 要播放的聲音 */
 export function makeTrain(rate, signal) {
-  const n = Math.round(PULSE_S * rate);
-  const fade = n / 10; // 頭尾漸強漸弱，避免爆音
+  const n = Math.round(SWEEP_S * rate);
+  const fade = 0.005 * rate; // 頭尾漸強漸弱，避免爆音
   const out = new Float32Array(Math.ceil(TRAIN_S * rate));
-  signal.pulses.forEach((pulse, k) => {
-    const start = Math.round(STARTS_S[k] * rate);
+  for (const { at, rising } of signal) {
+    const start = Math.round(at * rate);
     for (let i = 0; i < n; i++) {
       const edge = Math.min(1, i / fade, (n - 1 - i) / fade);
-      out[start + i] = 0.95 * Math.sin((Math.PI / 2) * edge) ** 2 * Math.sin(pulse(i / rate));
+      out[start + i] = 0.95 * Math.sin((Math.PI / 2) * edge) ** 2 * Math.sin(phase(i / rate, rising));
     }
-  });
+  }
   return out;
 }
 
 /**
- * 從這一輪的錄音量出兩段聲音的間隔（秒）。
- * own、other：自己和對方用的信號。first：這台是不是先發聲的。
+ * 從這一輪的錄音量出兩段聲音的間隔（秒）。first：這台是不是先發聲的。
  * 成功時有 gap；失敗時 error 是 "own"（聽不到自己）或 "other"（聽不到對方）。
- * 聽得到但短音的位置對不起來時，加上 "-broken"：多半是錄音中途掉了一小段。
+ * 聽得到但 4 個音對不起來時，加上 "-broken"：錄音中途掉了一小段，或混進別的聲音。
  */
 export function measureGap(samples, rate, ownSignal, otherSignal, first) {
-  const [ownLevel, otherLevel] = matchedFilter(samples, rate, [ownSignal, otherSignal]);
+  const levels = matchedFilter(samples, rate);
   const span = Math.round(TRAIN_S * rate);
-  const own = findTrain(ownLevel, rate, 0, samples.length - span);
-  if (!own || own.broken) return { error: own ? "own-broken" : "own" };
-  // 自己的聲音大得多，所以先找到它，再到它的前面或後面找對方的
+  const own = findTrain(levels, rate, ownSignal, 0, samples.length - span);
+  if (own.error !== undefined) return { error: `own${own.error}`, own };
+  // 自己的聲音通常大得多，所以先找到它，再到它的前面或後面找對方的
   const other = first
-    ? findTrain(otherLevel, rate, own.at + span + Math.round(0.1 * rate), samples.length - span)
-    : findTrain(otherLevel, rate, 0, own.at - span);
-  if (!other || other.broken) return { error: other ? "other-broken" : "other", own };
+    ? findTrain(levels, rate, otherSignal, own.at + span + Math.round(0.1 * rate), samples.length - span)
+    : findTrain(levels, rate, otherSignal, 0, own.at - span);
+  if (other.error !== undefined) return { error: `other${other.error}`, own, other };
   return { gap: Math.abs(other.at - own.at) / rate, own, other };
 }
 
@@ -95,51 +95,122 @@ export function median(values) {
 }
 
 /**
- * 在 [from, to) 找一段聲音的開頭。levels：4 個短音各自的曲線。
- * snr：比背景強幾 dB。level：收到的音量，0 dB 是錄音能記錄的最大振幅
+ * 多次量測合成一個距離。過半數要彼此相差不到 15 公分，而且至少 3 次，否則回傳 null：
+ * 只量到反射時，每次的結果會不一樣，或比其他次遠。
  */
-function findTrain(levels, rate, from, to) {
-  if (to - from < LOOK_BACK_S * rate) return null;
-  const starts = STARTS_S.map((s) => Math.round(s * rate));
-  // 4 個短音疊在一起找，比單獨找一個更能從雜音中認出來
+export function combine(meters) {
+  if (meters.length < 3) return null;
+  const mid = median(meters);
+  const close = meters.filter((m) => Math.abs(m - mid) <= 0.15);
+  return close.length >= 3 && close.length > meters.length / 2 ? median(close) : null;
+}
+
+/** 在 [from, to) 找一段聲音的開頭。失敗時 error 是空字串（沒聽到）或 "-broken"（對不起來） */
+function findTrain(levels, rate, signal, from, to) {
+  const ms = rate / 1000;
+  if (to - from < 60 * ms) return { error: "-broken" };
+  const tones = signal.map(({ at, rising }) => ({ level: rising ? levels.rising : levels.falling, at: Math.round(at * rate) }));
+
+  // 4 個音疊在一起看。去掉最大和最小的再平均，單獨一次的拍手聲或別人的聲音才不會算進來
   const sum = new Float32Array(to - from);
   let top = 0;
   for (let i = 0; i < sum.length; i++) {
-    for (let k = 0; k < COUNT; k++) sum[i] += levels[k][from + i + starts[k]];
+    let total = 0;
+    let least = Infinity;
+    let most = 0;
+    for (const { level, at } of tones) {
+      const v = level[from + i + at];
+      total += v;
+      if (v < least) least = v;
+      if (v > most) most = v;
+    }
+    sum[i] = (total - least - most) / (COUNT - 2);
     if (sum[i] > sum[top]) top = i;
   }
-  // 也和前後 25 毫秒比：很大的雜音或別的信號只會整片變高，不會有突出的一點
-  const around = Math.round(rate * 0.025);
-  const noise = Math.max(background(sum), background(sum.subarray(Math.max(0, top - around), top + around)));
-  const ratio = sum[top] / noise;
-  if (!(ratio >= MIN_RATIO)) return null;
 
-  const back = Math.round(LOOK_BACK_S * rate);
-  const at = from + firstPeak(sum, top, back, NOT_NOISE * noise);
-
-  const strong = (AGREE_LEVEL * sum[at - from]) / COUNT;
-  const heardNear = (k, seconds) => {
-    const expected = at + starts[k];
-    const width = Math.ceil(seconds * rate);
-    return levels[k].subarray(Math.max(0, expected - width), expected + width + 1).some((v) => v >= strong);
-  };
-  let agree = 0;
-  for (let k = 0; k < COUNT; k++) {
-    if (heardNear(k, AGREE_S)) agree++;
-    else if (heardNear(k, SLIP_S)) return { broken: true }; // 這個音移位了：錄音中途掉了一小段
-  }
-  if (agree < MIN_AGREE) return { broken: true };
+  // 背景取「整段」和「到達前一刻」較大的。別人的聲音會讓到達前也變高，不會突然出現一個峰
+  const back = Math.round(LOOK_BACK_MS * ms);
+  const before = sum.subarray(Math.max(0, top - back - Math.round(20 * ms)), Math.max(1, top - back));
+  const noise = Math.max(background(sum), background(before));
   const db = (x) => Math.round(20 * Math.log10(x));
-  return { at, agree, snr: db(ratio), level: db(sum[top] / COUNT) };
+  const info = { snr: db(sum[top] / noise), level: db(sum[top]) };
+  if (!(sum[top] >= MIN_RATIO * noise)) return { error: "", ...info };
+
+  // 直達聲一定最早到，但可能比反射弱很多，所以取第一個高出背景的峰，不是最強的
+  const need = Math.max(DIRECT_RATIO * noise, DIRECT_SHARE * sum[top]);
+  let start = top;
+  for (let i = Math.max(1, top - back); i < top; i++) {
+    if (sum[i] >= need && sum[i] >= sum[i - 1] && sum[i] > sum[i + 1]) {
+      start = i;
+      break;
+    }
+  }
+  const agree = compareTones(tones, from + start, ms);
+  Object.assign(info, {
+    agree,
+    lead: Math.round(((top - start) / ms) * 10) / 10, // 直達聲比最強的峰早幾毫秒
+    shape: describeShape(sum, start, top, ms),
+  });
+  return agree < MIN_AGREE ? { error: "-broken", ...info } : { at: from + start, ...info };
 }
 
-/** 從最強的峰往前找最早的峰：直達聲一定比反射早到 */
-function firstPeak(level, top, back, floor) {
-  const need = Math.max(FIRST_PATH * level[top], floor);
-  for (let i = Math.max(1, top - back); i < top; i++) {
-    if (level[i] >= need && level[i] >= level[i - 1] && level[i] > level[i + 1]) return i;
+/**
+ * 有幾個音的回音輪廓一致。同一條路徑的回音每次都一樣，別人的聲音則不會。
+ * 輪廓一樣但時間移位，代表錄音中途掉了一段，間隔不能用，回傳 0。
+ */
+function compareTones(tones, start, ms) {
+  const step = 4; // 每 4 個取樣取最大值，夠細又快很多
+  const width = Math.round((45 * ms) / step);
+  const shift = Math.round((30 * ms) / step);
+  const profiles = tones.map(({ level, at }) =>
+    Float32Array.from({ length: width + 2 * shift }, (_, i) => {
+      const p = Math.round(start + at - 5 * ms) + (i - shift) * step;
+      return Math.max(0, ...level.subarray(Math.max(0, p), Math.max(0, p + step)));
+    }),
+  );
+  let agree = 0;
+  for (const profile of profiles) {
+    const others = new Float32Array(width);
+    for (const p of profiles) if (p !== profile) for (let i = 0; i < width; i++) others[i] += p[i + shift];
+    let best = { alike: 0, by: 0 };
+    for (let by = -shift; by <= shift; by++) {
+      const alike = correlation(others, profile.subarray(by + shift, by + shift + width));
+      if (alike > best.alike) best = { alike, by };
+    }
+    const aligned = Math.abs(best.by * step) <= SAME_MS * ms;
+    if (aligned && best.alike > 0.5) agree++;
+    if (!aligned && best.alike > 0.6) return 0;
   }
-  return top;
+  return agree;
+}
+
+function correlation(a, b) {
+  const n = a.length;
+  let sa = 0;
+  let sb = 0;
+  let aa = 0;
+  let bb = 0;
+  let ab = 0;
+  for (let i = 0; i < n; i++) {
+    sa += a[i];
+    sb += b[i];
+    aa += a[i] * a[i];
+    bb += b[i] * b[i];
+    ab += a[i] * b[i];
+  }
+  const spread = (aa - (sa * sa) / n) * (bb - (sb * sb) / n);
+  return spread > 0 ? (ab - (sa * sb) / n) / Math.sqrt(spread) : 0;
+}
+
+/** 到達前後的強度，寫成一串字方便複製回來分析：直達聲前 10 毫秒到後 20 毫秒，每 0.25 毫秒一個字，z 最強，每級 1.5 dB */
+function describeShape(sum, start, top, ms) {
+  let text = "";
+  for (let k = -40; k < 80; k++) {
+    const i = Math.max(0, start + Math.round((k * ms) / 4));
+    const v = Math.max(0, ...sum.subarray(i, i + Math.ceil(ms / 4)));
+    text += Math.min(35, Math.max(0, Math.round(35 + (20 * Math.log10(v / sum[top])) / 1.5))).toString(36);
+  }
+  return text;
 }
 
 /** 背景強度：取樣後的中位數 */
@@ -150,9 +221,9 @@ function background(values) {
   return median(picked) || Number.MIN_VALUE;
 }
 
-/** 錄音裡每個位置有多像各個短音。signals 的每一項回傳 4 條曲線 */
-function matchedFilter(samples, rate, signals) {
-  const n = Math.round(PULSE_S * rate);
+/** 錄音裡每個位置有多像上升音和下降音，數值是那個音的振幅 */
+function matchedFilter(samples, rate) {
+  const n = Math.round(SWEEP_S * rate);
   let size = 1;
   while (size < samples.length + n) size *= 2;
   const fft = makeFft(size);
@@ -161,15 +232,15 @@ function matchedFilter(samples, rate, signals) {
   re.set(samples);
   fft(re, im);
 
-  const compare = (pulse, smooth) => {
+  const compare = (rising) => {
     const pr = new Float64Array(size);
     const pi = new Float64Array(size);
     let total = 0;
     for (let i = 0; i < n; i++) {
-      const w = smooth ? Math.sin((Math.PI * (i + 0.5)) / n) ** 2 : 1;
+      const w = Math.sin((Math.PI * (i + 0.5)) / n) ** 2; // 頭尾放輕，壓低主峰旁的假峰
       total += w;
-      pr[i] = w * Math.cos(pulse(i / rate));
-      pi[i] = w * Math.sin(pulse(i / rate));
+      pr[i] = w * Math.cos(phase(i / rate, rising));
+      pi[i] = w * Math.sin(phase(i / rate, rising));
     }
     fft(pr, pi);
     // 乘上共軛，再用 conj(FFT(conj(x))) 做逆轉換；只需要大小，所以省略最後的共軛
@@ -183,18 +254,11 @@ function matchedFilter(samples, rate, signals) {
     for (let i = 0; i < level.length; i++) level[i] = Math.hypot(pr[i], pi[i]) / size / (total / 2);
     return level;
   };
-  // 掃頻音的 4 個短音相同，算一次就好
-  const done = new Map();
-  return signals.map(({ pulses, smooth }) =>
-    pulses.map((pulse) => {
-      if (!done.has(pulse)) done.set(pulse, compare(pulse, smooth));
-      return done.get(pulse);
-    }),
-  );
+  return { rising: compare(true), falling: compare(false) };
 }
 
-/** 長度為 2 的次方的 FFT，直接改寫傳入的陣列 */
-function makeFft(size) {
+/** 測試也用這個。長度為 2 的次方的 FFT，直接改寫傳入的陣列 */
+export function makeFft(size) {
   const cos = new Float64Array(size / 2);
   const sin = new Float64Array(size / 2);
   for (let i = 0; i < size / 2; i++) {

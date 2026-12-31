@@ -7,11 +7,13 @@
 #measure .row input { flex: 1; }
 #measure .preset { padding: 0; width: 48px; }
 #go { margin-top: 4px; }
+select { font: inherit; color: inherit; min-height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); padding: 0 12px; }
 button:disabled { opacity: .5; cursor: default; }
 #results { display: grid; gap: 12px; }
 table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; table-layout: fixed; }
 th, td { text-align: left; vertical-align: top; padding: 8px 6px 8px 0; border-bottom: 1px solid var(--line); }
-th:first-child, td:first-child { width: 22%; }
+th:first-child { width: 30%; }
+th:last-child { width: 18%; }
 th { color: var(--muted); font-size: 14px; }
 td b { display: block; font-size: 20px; }
 td small { display: block; color: var(--muted); font-size: 14px; }
