@@ -140,3 +140,82 @@ export class ScreenAwake {
     this.#lock?.release();
   }
 }
+
+/**
+ * 手機轉到哪個朝向。陀螺儀的角度起點不固定，但不受室內磁場影響，所以優先用；
+ * 只有指南針時用指南針。
+ */
+export class TurnSensor {
+  #gyro = null;
+  #past = []; // 最近幾秒的陀螺儀角度：[時間, 角度]
+
+  constructor(compass) {
+    this.compass = compass;
+    addEventListener("deviceorientation", (e) => {
+      // iPhone 的 alpha 也是相對角度，指南針在另一個欄位
+      if (e.alpha === null || e.absolute) return;
+      this.#gyro = norm360(headingFromOrientation(e.alpha, e.beta, e.gamma) + (screen.orientation?.angle ?? 0));
+      const now = Date.now();
+      this.#past.push([now, this.#gyro]);
+      while (now - this.#past[0][0] > 5000) this.#past.shift();
+    });
+  }
+
+  get source() {
+    return this.#gyro !== null ? "gyro" : this.compass.heading !== null ? "compass" : null;
+  }
+
+  /** at：要哪個時間的角度，預設是現在。只有陀螺儀留有紀錄 */
+  read(source, at) {
+    if (source !== "gyro") return this.compass.heading;
+    return (at && this.#past.findLast(([t]) => t <= at)?.[1]) ?? this.#gyro;
+  }
+}
+
+const STEP_GAP_MS = 300; // 兩步之間至少隔多久
+const STEP_UP = 1.2; // 晃動超過重力多少（m/s²）算抬起
+const STEP_DOWN = -0.5; // 之後要低於多少才算下一步
+
+/** 由加速度的大小找出每一步 */
+export class StepFilter {
+  #level = null; // 慢慢跟上的平均值，大約就是重力
+  #smooth = 0;
+  #ready = true;
+  #last = -Infinity;
+
+  /** size：加速度的大小，含重力。at：毫秒。這一刻剛好走了一步時回傳 true */
+  push(size, at) {
+    this.#level ??= size;
+    this.#level += 0.02 * (size - this.#level);
+    this.#smooth += 0.3 * (size - this.#level - this.#smooth);
+    if (this.#smooth < STEP_DOWN) this.#ready = true;
+    if (!this.#ready || this.#smooth < STEP_UP || at - this.#last < STEP_GAP_MS) return false;
+    this.#ready = false;
+    this.#last = at;
+    return true;
+  }
+}
+
+/** 數步。沒有加速度感應器或沒有權限時，就一直沒有步數 */
+export class StepCounter {
+  #filter = new StepFilter();
+
+  constructor(onStep) {
+    this.onStep = onStep;
+  }
+
+  /** iPhone 規定要在點擊的當下詢問 */
+  start() {
+    globalThis.DeviceMotionEvent?.requestPermission?.().catch(() => {});
+    this.#filter = new StepFilter();
+    addEventListener("devicemotion", this.#on);
+  }
+
+  stop() {
+    removeEventListener("devicemotion", this.#on);
+  }
+
+  #on = ({ accelerationIncludingGravity: a }) => {
+    if (a && a.x !== null && this.#filter.push(Math.hypot(a.x, a.y, a.z), Date.now())) this.onStep();
+  };
+}

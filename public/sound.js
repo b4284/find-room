@@ -1,20 +1,20 @@
 // 聲音測距的測試頁。借用房間的連線和加密，但用自己的房間，不影響找人的功能。
 import { Connection } from "./connection.js";
+import { norm180 } from "./geo.js";
 import { setupInvite } from "./invite.js";
 import { newRoomCode, ROOM_CODE } from "./protocol.js";
-import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap, pathAround } from "./ranging.js";
-import { deriveCode, isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
-import { Compass, ScreenAwake } from "./sensors.js";
-import { SoundAudio } from "./sound-audio.js";
-import { Circle, TurnSensor } from "./sound-turn.js";
+import { combine } from "./ranging.js";
+import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
+import { Compass, ScreenAwake, TurnSensor } from "./sensors.js";
+import { canUseSound, micProblem, SoundAudio } from "./sound-audio.js";
+import { REPLY_MS, SoundLink } from "./sound-link.js";
+import { Circle } from "./sound-turn.js";
 import { VERSION } from "./version.js";
 
 // 沒量到就自動再試，量到 5 次為止
 const ENOUGH = 5;
 const MAX_ROUNDS = 10;
 const GIVE_UP = 4; // 一開始連續幾次都沒量到，就不再試
-const REPLY_MS = 4000;
-const MAX_METERS = 60;
 const POSES = { bottom: "底部", top: "頂部", screen: "螢幕", back: "背面" };
 
 const $ = (id) => document.getElementById(id);
@@ -29,7 +29,7 @@ if (!joined) {
   roomKey = newRoomKey();
 }
 
-if (!globalThis.crypto?.subtle || !navigator.mediaDevices || !globalThis.AudioWorkletNode) {
+if (!globalThis.crypto?.subtle || !canUseSound) {
   showProblem("這個瀏覽器不能測", "需要用 HTTPS 開啟，而且瀏覽器要支援麥克風。請換用 Chrome 或 Safari 試試。");
 } else if (!ROOM_CODE.test(code) || !isRoomKey(roomKey)) {
   showProblem("連結不完整", "請重新掃描另一台裝置上的 QR code。");
@@ -66,13 +66,10 @@ async function start() {
   try {
     await audio.open();
   } catch (e) {
-    audio.ctx?.close();
+    audio.close();
     $("start").disabled = false;
     $("intro-error").hidden = false;
-    $("intro-error").textContent =
-      e.name === "NotAllowedError"
-        ? "沒有麥克風權限。請在瀏覽器的網站設定允許麥克風，再按一次。"
-        : `麥克風打不開（${e.name}：${e.message}）`;
+    $("intro-error").textContent = micProblem(e);
     return;
   }
   $("intro").hidden = true;
@@ -93,11 +90,11 @@ function deviceKey() {
 
 function startLab(audio, room) {
   const peers = new Map(); // id → { info, seq }，只有連線中的
-  const waiting = new Map(); // 正在等的回覆
+  const link = new SoundLink({ audio, roomKey, tell, describe: (measured) => summary(audio, measured) });
   const log = [];
   let connected = false;
   let busy = false;
-  let listening = null; // 對方發起的那一輪
+  let givenUp; // 等對方太久的計時器
 
   const awake = new ScreenAwake();
   awake.acquire();
@@ -115,9 +112,10 @@ function startLab(audio, room) {
     measure(Number($("actual").value));
   };
   $("copy-report").onclick = copyReport;
-  const circle = new Circle(turnSensor, (entry) => note({ circle: circles, ...entry }));
+  const circle = new Circle(turnSensor);
   let circles = 0; // 這是第幾圈
   $("circle-go").onclick = turnAround;
+  $("aim").onclick = checkAim;
 
   // ---- 連線 ----
 
@@ -172,28 +170,18 @@ function startLab(audio, room) {
     connection.send({ t: "send", to, data: await room.sealMessage(body, to) });
   }
 
-  function reply(kind, id) {
-    return new Promise((ok, no) => {
-      const timer = setTimeout(() => {
-        waiting.delete(kind + id);
-        no(new Error("no-reply"));
-      }, REPLY_MS);
-      waiting.set(kind + id, (body) => {
-        clearTimeout(timer);
-        waiting.delete(kind + id);
-        ok(body);
-      });
-    });
-  }
-
   function handle(from, body) {
-    if (body.kind === "listen") listen(from, body);
-    else if (body.kind === "turn") answer(from, body);
-    else if (body.kind === "result") {
-      if (body.id !== listening?.id) return;
-      if (body.result) record(cleanResult(body.result)); // 轉一圈時，結果只留在轉的那一台
-      if (body.last) finish();
-    } else waiting.get(body.kind + body.id)?.(body);
+    if (body.kind === "listen") {
+      if (busy && !link.listeningId) return; // 自己正在發起量測
+      setBusy(true);
+      $("status").textContent = body.circle ? "對方正在轉一圈找方向。請保持安靜，不要移動這台。" : "量測中。請保持安靜，不要移動。";
+      clearTimeout(givenUp);
+      givenUp = setTimeout(finish, (body.circle ? 10 : 4) * REPLY_MS); // 對方中途離開時恢復
+    }
+    if (body.kind !== "result") return link.receive(from, body);
+    if (body.id !== link.listeningId) return;
+    if (body.result) record(cleanResult(body.result)); // 轉一圈時，結果只留在轉的那一台
+    if (body.last) finish();
   }
 
   // ---- 量測：按下按鈕的一台 ----
@@ -201,13 +189,13 @@ function startLab(audio, room) {
   async function measure(actual) {
     const [to] = peers.keys();
     if (busy || !to) return;
-    circle.hide();
+    $("circle").hidden = true;
     setBusy(true);
     let good = 0;
     for (let i = 1; i <= MAX_ROUNDS; i++) {
       $("status").textContent = `量測中，已量到 ${good} 次，目標 ${ENOUGH} 次。請保持安靜，不要移動。`;
-      const id = newRoomKey();
-      const result = { actual, ...(await oneRound(to, id)) };
+      const { id, at, ...measured } = await link.measure(to);
+      const result = { actual, ...measured };
       if (!result.error) good++;
       record(result);
       const last = good === ENOUGH || i === MAX_ROUNDS || (i === GIVE_UP && !good) || result.error === "no-reply";
@@ -224,67 +212,38 @@ function startLab(audio, room) {
     if (busy || !to || !circle.possible) return;
     setBusy(true);
     circles++;
+    $("circle").hidden = false;
+    $("aim-box").hidden = true;
+    $("circle").scrollIntoView({ block: "start" });
     $("status").textContent = "請保持安靜，手伸直，站在原地轉。";
-    let id;
-    await circle.run(
-      () => oneRound(to, (id = newRoomKey()), true),
-      (result) => note({ circle: circles, ...result, mine: result.mine && { ...result.mine, pose: "top" } }),
+    let last;
+    const { points, silent, direction } = await circle.run(
+      () => link.measure(to, { circle: true }),
+      ({ id, at, ...result }) => {
+        last = id;
+        note({ circle: circles, ...result, mine: result.mine && { ...result.mine, pose: "top" } });
+      },
     );
-    if (id) await tell(to, { kind: "result", id, last: true });
+    note({
+      circle: circles,
+      points: points.length,
+      silent: silent || undefined,
+      direction: direction && { turn: Math.round(direction.turn), error: direction.error, meters: Math.round(direction.meters * 100) / 100 },
+    });
+    $("aim-box").hidden = !circle.found;
+    $("aim").disabled = false;
+    $("aim-result").textContent = "";
+    if (last) await tell(to, { kind: "result", id: last, last: true });
     finish();
   }
 
-  async function oneRound(to, id, circle = false) {
-    try {
-      const from = audio.now;
-      const [own, other] = await signals(id);
-      const ready = reply("listening", id);
-      await tell(to, { kind: "listen", id, circle });
-      await ready;
-      await audio.play(makeTrain(audio.rate, own));
-      const heard = reply("heard", id);
-      await tell(to, { kind: "turn", id });
-      const theirs = cleanGap((await heard).mine);
-      const mine = summary(audio, measureGap(audio.since(from), audio.rate, own, other, true));
-      const error = (mine.error && `first-${mine.error}`) ?? (theirs.error && `second-${theirs.error}`);
-      if (error) return { error, mine, theirs };
-      const meters = distance(mine.gap, theirs.gap);
-      if (meters < -0.5 || meters > MAX_METERS) return { error: "range", mine, theirs };
-      const blocked = !(mine.other.clear && theirs.other?.clear);
-      const around = blocked ? pathAround(meters, mine.other.rise, Number(theirs.other?.rise) || 0) : undefined;
-      return { meters: Math.round(meters * 1000) / 1000, blocked, around, mine, theirs };
-    } catch (e) {
-      if (e.message !== "no-reply") console.error(e);
-      return { error: e.message === "no-reply" ? "no-reply" : String(e) };
-    }
-  }
-
-  // ---- 量測：另一台 ----
-
-  async function listen(from, { id, circle }) {
-    if (busy && !listening) return; // 自己正在發起量測
-    setBusy(true);
-    $("status").textContent = circle ? "對方正在轉一圈找方向。請保持安靜，不要移動這台。" : "量測中。請保持安靜，不要移動。";
-    listening = { id, from: audio.now, signals: signals(id) };
-    clearTimeout(listen.timer);
-    listen.timer = setTimeout(finish, (circle ? 10 : 4) * REPLY_MS); // 對方中途離開時恢復
-    await listening.signals;
-    await tell(from, { kind: "listening", id });
-  }
-
-  async function answer(from, { id }) {
-    const round = listening;
-    if (round?.id !== id || round.answered) return;
-    round.answered = true;
-    const [first, second] = await round.signals;
-    await audio.play(makeTrain(audio.rate, second));
-    const mine = summary(audio, measureGap(audio.since(round.from), audio.rate, second, first, false));
-    await tell(from, { kind: "heard", id, mine });
-  }
-
-  /** 這一輪先發聲和後發聲的信號，由房間金鑰和這一輪的編號算出，每次都不同 */
-  async function signals(id) {
-    return makeSignals(await deriveCode(roomKey, `find-room sound|${id}`, CODE_BYTES));
+  /** 使用者把手機頂部對準另一台，當作正確答案 */
+  function checkAim() {
+    const aim = Math.round(circle.turn);
+    const off = Math.round(norm180(circle.found.turn - aim));
+    note({ circle: circles, aim, off, heading: heading() });
+    $("aim").disabled = true;
+    $("aim-result").textContent = off === 0 ? "箭頭和實際方向一致。" : `箭頭比實際方向偏${off > 0 ? "右" : "左"} ${Math.abs(off)} 度。`;
   }
 
   // ---- 畫面 ----
@@ -295,8 +254,8 @@ function startLab(audio, room) {
   }
 
   function finish() {
-    clearTimeout(listen.timer);
-    listening = null;
+    clearTimeout(givenUp);
+    link.forget();
     setBusy(false);
     showStatus();
     $("actual").value = ""; // 每次都要重選，才不會移動後忘了改
@@ -402,12 +361,6 @@ function summary(audio, { gap, error, own, other }) {
   const brief = (t) => t && { level: t.level, snr: t.snr, agree: t.agree, clear: t.clear, rise: t.rise, lead: t.lead };
   const shape = other?.shape;
   return { gap, error, own: brief(own), other: other && { ...brief(other), shape }, pose: $("pose").value, heading: heading(), rate: audio.rate, working: audio.working };
-}
-
-/** 對方送來的內容格式不對時，當作沒量到 */
-function cleanGap(raw) {
-  const ok = raw && typeof raw === "object" && (raw.error || Number.isFinite(raw.gap));
-  return ok ? raw : { error: "own" };
 }
 
 function cleanResult(raw) {

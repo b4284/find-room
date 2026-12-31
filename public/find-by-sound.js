@@ -1,0 +1,298 @@
+// 主畫面的聲音定位：打開之後，兩支手機輪流發出短音，在背景一直量。量到新的距離、算出方向時，
+// 才由 app.js 疊到原本的方向儀上。
+//
+//   尋找的人                 對方
+//   sound-ask       →       第一次會跳出詢問，同意過就不再問
+//                   ←       sound-yes 或 sound-no（why：refused、mic、busy）
+//   （用 SoundLink 一直量）
+//   sound-end       ↔       任一方關掉
+import { norm180 } from "./geo.js";
+import { newRoomKey } from "./secure.js";
+import { StepCounter, TurnSensor } from "./sensors.js";
+import { canUseSound, micProblem, SoundAudio } from "./sound-audio.js";
+import { SoundLink } from "./sound-link.js";
+import { Tracker } from "./tracking.js";
+
+const ASK_MS = 45_000; // 等對方按同意
+const IDLE_MS = 30_000; // 這麼久沒有收到對方的量測，就關掉麥克風
+const LOST = 5; // 連續幾次沒有回應，就當作對方離開了
+const DEAF = 4; // 連續幾次量不到，就提醒
+const FRESH_MS = 8000; // 量到的東西顯示多久
+const BESIDE_M = 1.5; // 這麼近時，走一步方向就差很多，不給箭頭
+const NOTE_MS = 10_000; // 結束的原因顯示多久
+const KEEP_LOG = 400;
+
+const REFUSED = {
+  refused: (name) => `${name}沒有同意`,
+  mic: (name) => `${name}的手機打不開麥克風`,
+  busy: (name) => `${name}正在和別人用聲音找，等一下再試`,
+};
+
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+export class FindBySound {
+  static supported = canUseSound;
+
+  /**
+   * 進行中的這一次：
+   * { role: "seek" | "help", phase: "mic" | "asking" | "asked" | "on", id, partner, name, audio, link, … }
+   */
+  #now = null;
+  #allowed = new Set(); // 同意過誰
+  #note = null; // 上一次為什麼結束：{ partner, text, at }
+  #timer;
+  #turns;
+  #steps;
+  log = []; // 每次量測的紀錄，只留在這支手機，使用者自己複製才會帶走
+
+  /** send(to, body)：送加密訊息給一個人。quiet()：量測前停掉別的聲音。onChange()：有新東西要顯示 */
+  constructor({ compass, roomKey, send, quiet, onChange }) {
+    Object.assign(this, { compass, roomKey, send, quiet, onChange });
+    this.#turns = new TurnSensor(compass);
+    this.#steps = new StepCounter(() => this.#step());
+    $("sound-yes").onclick = () => this.#accept();
+    $("sound-no").onclick = () => this.#refuse();
+    // Android 返回鍵或 Esc 也算不要
+    $("sound").addEventListener("close", () => {
+      if (!$("sound").open && this.#now?.phase === "asked") this.#refuse();
+    });
+  }
+
+  /** 正在用聲音，或正在等麥克風和對方 */
+  get active() {
+    return this.#now !== null && this.#now.phase !== "asked";
+  }
+
+  /** 我正在找誰 */
+  get seeking() {
+    return this.#now?.role === "seek" ? this.#now.partner : null;
+  }
+
+  /** 誰正在找我 */
+  get helping() {
+    return this.#now?.role === "help" && this.#now.phase === "on" ? this.#now.name : null;
+  }
+
+  /** 按鈕：打開、關掉，或改找另一個人。要在點擊的當下呼叫，瀏覽器才准發聲 */
+  async toggle(partner, name) {
+    const off = this.seeking === partner;
+    this.stop();
+    if (off) return;
+    this.#note = null;
+    const s = (this.#now = { role: "seek", phase: "mic", id: newRoomKey(), partner, name });
+    this.#steps.start();
+    this.onChange();
+    if (!(await this.#openAudio(s))) return;
+    if (s.crossed) return this.#help(Object.assign(s, { role: "help", id: s.crossed }));
+    s.phase = "asking";
+    this.send(partner, { kind: "sound-ask", id: s.id });
+    this.#timer = setTimeout(() => this.#end(s, `${name}沒有回應，請確認對方的手機開著這個網頁`), ASK_MS);
+    this.onChange();
+  }
+
+  /** 收到房間裡的人的訊息。不是這裡要處理的就忽略 */
+  receive(from, name, body) {
+    if (body.kind === "sound-ask") return this.#asked(from, name, String(body.id));
+    const s = this.#now;
+    // 同意之前，或不是同意的那個人，都不能讓這支手機發聲或分析錄音
+    if (!s || s.partner !== from) return;
+    if (body.kind === "sound-yes" && body.id === s.id && s.phase === "asking") this.#seek(s);
+    else if (body.kind === "sound-no" && body.id === s.id) this.#end(s, (REFUSED[body.why] ?? REFUSED.refused)(s.name));
+    else if (body.kind === "sound-end" && body.id === s.id) this.#end(s, `${s.name}關掉了聲音`);
+    else if (s.phase === "on") {
+      if (body.kind === "listen") this.#watch(s);
+      s.link.receive(from, body);
+    }
+  }
+
+  /** 對方離開了房間。只是斷線的話會自己重連，真的回不來時由逾時處理 */
+  lost(id) {
+    if (this.#now?.partner === id) this.#end(this.#now, `${this.#now.name}離開了房間`);
+  }
+
+  /** 關掉，也告訴對方 */
+  stop() {
+    const s = this.#now;
+    if (!s) return;
+    if (s.phase === "asked") return this.#refuse();
+    if (s.role === "help") this.#allowed.delete(s.partner); // 自己關掉的，下次要重新問
+    if (s.phase !== "mic") this.send(s.partner, { kind: "sound-end", id: s.id });
+    this.#end(s);
+  }
+
+  /**
+   * 要顯示在方向儀上的東西。沒有開聲音，也沒有剛結束的原因時是 null。
+   * { text, meters, blocked, angle, error }：meters 是量到的距離；angle 是相對於手機現在的朝向，
+   * error 是左右可能差幾度。沒有把握的欄位就是 null。
+   */
+  view(partner, now = Date.now()) {
+    const s = this.#now;
+    if (this.seeking !== partner) {
+      return this.#note?.partner === partner && now - this.#note.at < NOTE_MS ? { text: this.#note.text, meters: null, angle: null } : null;
+    }
+    const nothing = { meters: null, blocked: false, angle: null, error: null };
+    if (s.phase === "mic") return { ...nothing, text: "請允許使用麥克風" };
+    if (s.phase === "asking") return { ...nothing, text: `等${s.name}在手機上按同意…` };
+    const deaf = s.failed >= DEAF;
+    if (!s.last || now - s.last.at > FRESH_MS) {
+      return { ...nothing, text: deaf ? `聽不到${s.name}的手機。兩支都調到最大聲，停一下，或走近一點` : `正在聽${s.name}的手機…` };
+    }
+    const seen = { ...nothing, meters: s.last.meters, blocked: s.last.blocked };
+    if (s.last.meters < BESIDE_M) return { ...seen, text: "就在旁邊，看看四周" };
+    if (!s.source) return { ...seen, text: "聲音量到的距離。這台沒有方向感應器，算不出方向" };
+    if (!s.found) return { ...seen, text: s.hadFound ? "走動後方向不夠準了，慢慢轉一轉" : "慢慢轉一圈，或往旁邊走幾步，就能看出方向" };
+    return {
+      ...seen,
+      angle: norm180(s.found.turn - this.#turns.read(s.source)),
+      error: s.found.error,
+      text: `聲音量到的，方向左右可能差 ${s.found.error} 度`,
+    };
+  }
+
+  // ---- 尋找的一邊 ----
+
+  async #seek(s) {
+    clearTimeout(this.#timer);
+    Object.assign(s, { phase: "on", tracker: new Tracker(), source: this.#turns.source, failed: 0, last: null, found: null });
+    this.onChange();
+    let silent = 0;
+    while (s === this.#now) {
+      const { id, at, ...r } = await s.link.measure(s.partner);
+      if (s !== this.#now) return;
+      silent = r.error === "no-reply" ? silent + 1 : 0;
+      if (silent >= LOST) {
+        this.send(s.partner, { kind: "sound-end", id: s.id });
+        return this.#end(s, `${s.name}沒有回應了`);
+      }
+      this.#take(s, r, at);
+      if (r.error) await sleep(150);
+    }
+  }
+
+  /** 收下一次量測。at：兩段聲音中間的那一刻 */
+  #take(s, r, at) {
+    const now = Date.now();
+    s.source ??= this.#turns.source; // 感應器可能晚一點才有資料
+    const turn = s.source && this.#turns.read(s.source, at);
+    s.failed = r.error ? s.failed + 1 : 0;
+    if (!r.error && s.source) s.tracker.add({ turn, meters: r.meters, blocked: r.blocked, at: now });
+    const guess = s.source ? s.tracker.estimate(now) : null;
+    s.found = guess?.sure ? guess : null;
+    s.hadFound ||= s.found !== null;
+    if (!r.error) {
+      // 推算的距離比較穩，但走動時會慢半拍。量到的只會偏遠不會偏近，所以剛量到更近的就相信它
+      const meters = r.blocked ? r.around : Math.min(guess?.meters ?? Infinity, r.meters + 0.3);
+      s.last = { at: now, blocked: r.blocked, meters: Math.max(0, meters) };
+    }
+    const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10 };
+    this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, ...r, guess: short(guess) });
+    if (this.log.length > KEEP_LOG) this.log.shift();
+    this.onChange();
+  }
+
+  #step() {
+    const s = this.#now;
+    if (s?.role === "seek" && s.phase === "on" && s.source) s.tracker.step(this.#turns.read(s.source));
+  }
+
+  // ---- 對方這一邊 ----
+
+  #asked(from, name, id) {
+    const s = this.#now;
+    if (s) {
+      // 兩個人同時找對方：編號小的那個去找，另一個幫忙
+      if (s.role === "seek" && s.partner === from && s.phase === "asking") {
+        if (id > s.id) return;
+        clearTimeout(this.#timer);
+        return this.#help(Object.assign(s, { role: "help", id }));
+      }
+      // 我還在等麥克風的允許，對方就先問了
+      if (s.role === "seek" && s.partner === from && s.phase === "mic") {
+        s.crossed = id;
+        return;
+      }
+      // 同一個人重新整理後再問一次，換成新的
+      if (s.partner !== from) return this.send(from, { kind: "sound-no", id, why: "busy" });
+      this.#end(s);
+    }
+    if (document.visibilityState !== "visible") return;
+    this.#now = { role: "help", phase: "asked", id, partner: from, name };
+    if (this.#allowed.has(from)) return this.#accept();
+    $("sound-title").textContent = `${name}想用聲音找你`;
+    $("sound").showModal();
+    navigator.vibrate?.([200, 100, 200]);
+    const asked = this.#now;
+    this.#timer = setTimeout(() => this.#end(asked), ASK_MS);
+  }
+
+  #refuse() {
+    const s = this.#now;
+    if (s?.phase !== "asked") return;
+    this.send(s.partner, { kind: "sound-no", id: s.id, why: "refused" });
+    this.#end(s);
+  }
+
+  async #accept() {
+    const s = this.#now;
+    if (s?.phase !== "asked") return;
+    clearTimeout(this.#timer);
+    s.phase = "mic";
+    $("sound").close();
+    if (await this.#openAudio(s)) {
+      this.#allowed.add(s.partner);
+      this.#help(s);
+    }
+  }
+
+  #help(s) {
+    this.quiet();
+    s.phase = "on";
+    this.send(s.partner, { kind: "sound-yes", id: s.id });
+    this.#watch(s);
+    this.onChange();
+  }
+
+  /** 對方一直沒有發起量測時，不要讓麥克風一直開著 */
+  #watch(s) {
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.send(s.partner, { kind: "sound-end", id: s.id });
+      this.#end(s);
+    }, IDLE_MS);
+  }
+
+  // ---- 共用 ----
+
+  async #openAudio(s) {
+    s.audio = new SoundAudio();
+    try {
+      await s.audio.open();
+    } catch (e) {
+      if (s === this.#now) {
+        if (s.role === "help") this.send(s.partner, { kind: "sound-no", id: s.id, why: "mic" });
+        this.#end(s, micProblem(e));
+      }
+      return false;
+    }
+    if (s !== this.#now) {
+      s.audio.close();
+      return false;
+    }
+    s.link = new SoundLink({ audio: s.audio, roomKey: this.roomKey, tell: this.send });
+    return true;
+  }
+
+  /** 收掉麥克風。text：要告訴使用者的原因 */
+  #end(s, text) {
+    if (s !== this.#now) return;
+    this.#now = null;
+    clearTimeout(this.#timer);
+    this.#steps.stop();
+    s.link?.close();
+    s.audio?.close();
+    if ($("sound").open) $("sound").close();
+    if (text) this.#note = { partner: s.partner, text, at: Date.now() };
+    this.onChange();
+  }
+}

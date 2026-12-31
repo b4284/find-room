@@ -99,3 +99,10 @@ dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
 #beacon h2 { font-size: 26px; overflow-wrap: anywhere; }
 /* 要求減少動態效果的人：持續亮著，不閃 */
 @media (prefers-reduced-motion: reduce) { #beacon { background: #ffe83d; } }
+
+#sound-status { color: var(--accent); font-weight: 600; }
+#by-sound { margin-top: 10px; }
+#by-sound[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#sound-log { width: 100%; margin-top: 8px; }
+#sound-title { overflow-wrap: anywhere; }
+.distance-ring { fill: none; stroke: var(--c); stroke-width: 4; stroke-dasharray: 10 7; }
