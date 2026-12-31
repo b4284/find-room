@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f5f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101512" media="(prefers-color-scheme: dark)">
+<title>雙麥測試</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/dual-mic.css">
+<script type="module" src="/dual-mic-page.js"></script>
+</head>
+<body>
+
+<main id="lab">
+  <h1>雙麥測試</h1>
+  <p>看這個瀏覽器能不能同時錄到手機的兩支麥克風。只需要這支手機，大約半分鐘。</p>
+  <p class="fine">媒體音量調到一半以上，關掉藍牙耳機。手機拿在手上，不要遮住上下兩端，測試時會發出短促的聲音。</p>
+  <button id="start" class="primary">開始，並允許麥克風</button>
+  <p id="status" role="status" hidden></p>
+  <progress id="progress" max="1" value="0" aria-label="進度" hidden></progress>
+
+  <section id="results" hidden>
+    <h2 id="verdict"></h2>
+    <p id="detail"></p>
+    <table>
+      <thead><tr><th>打開麥克風的方式</th><th>聲道</th><th>結果</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </section>
+
+  <section id="snap" hidden>
+    <h2>再用彈指確認</h2>
+    <p>先在手機頂部外約 10 公分彈指，再換到底部。各 5 秒，每邊彈 3 下以上，不要碰到手機。</p>
+    <button id="snap-go">開始彈指測試</button>
+    <p id="snap-result" hidden></p>
+  </section>
+
+  <section id="log" hidden>
+    <p id="log-count" class="fine"></p>
+    <button id="copy-report" class="primary">複製完整紀錄</button>
+    <textarea id="report" readonly rows="6" aria-label="完整紀錄" hidden></textarea>
+  </section>
+
+  <p class="fine">錄音只在這支手機上分析，不會儲存或傳送。紀錄裡只有時間差、音量和瀏覽器資訊。</p>
+</main>
+
+<footer id="version"></footer>
+
+<noscript>這個網頁需要開啟 JavaScript。</noscript>
+</body>
+</html>
