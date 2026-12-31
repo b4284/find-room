@@ -22,6 +22,8 @@ export function cleanState(raw) {
     seq: Number.isFinite(raw?.seq) ? raw.seq : 0,
     name: cleanName(raw?.name),
     away: raw?.away === true,
+    flashCode: raw?.flashCode === true, // 發光時照著 flash-code.js 的節奏，鏡頭才認得出來
+    steady: raw?.steady === true, // 設定了減少動態效果，螢幕不會閃
     beacon: ["self", "called"].includes(raw?.beacon) ? raw.beacon : false,
     pos: cleanPos(raw?.pos),
   };

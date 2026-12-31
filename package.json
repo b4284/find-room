@@ -6,7 +6,7 @@
     "dev": "wrangler dev",
     "trial": "wrangler dev --tunnel",
     "deploy": "wrangler deploy",
-    "test": "node --test test/geo.test.js test/secure.test.js test/room.test.js"
+    "test": "node --test test/geo.test.js test/flash-code.test.js test/spotter.test.js test/secure.test.js test/room.test.js"
   },
   "devDependencies": {
     "wrangler": "^4.177.0"
