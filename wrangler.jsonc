@@ -14,5 +14,11 @@
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
   // 免費方案只支援 SQLite 類型的 Durable Object；程式本身不寫入任何資料
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // PR 的預覽版（wrangler preview）用自己的一份 Room，不會和正式網址的房間混在一起
+  "previews": {
+    "durable_objects": {
+      "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+    }
+  }
 }
