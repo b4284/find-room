@@ -14,6 +14,9 @@ const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太
 const FORGET_MS = 30 * 60_000;
 const CALL_WAIT_MS = 6000;
 const SOUND_METERS = 15; // 聲音量得到的距離。GPS 算起來可能在這個範圍內，才顯示聲音的按鈕
+// 兩邊都是網頁時不用聲音：只有一支麥克風，方向不夠準。改成 true 就恢復成網頁之間也能用
+const SOUND_BETWEEN_WEB = false;
+const soundWith = (peer) => SOUND_BETWEEN_WEB || peer.app;
 const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
@@ -174,7 +177,9 @@ function startRoom(name, opening) {
     if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
     sender.msgSeq = msg.seq;
     // 用聲音找的時候不發光發聲，兩種聲音會互相干擾
-    if (bySound.active || String(msg.kind).startsWith("sound-")) {
+    if (msg.kind === "sound-ask" && !soundWith(sender)) {
+      sendMessage(from, { kind: "sound-no", id: String(msg.id), why: "web" });
+    } else if (bySound.active || String(msg.kind).startsWith("sound-")) {
       bySound.receive(from, sender.name, msg);
     } else if (msg.kind === "hush") {
       if (beacon.active === "called") beacon.stop();
@@ -403,7 +408,7 @@ function startRoom(name, opening) {
     const button = $("by-sound");
     const on = Boolean(p) && bySound.seeking === p.id;
     const near = !p?.gps || p.gps.dist - p.gps.radius <= SOUND_METERS;
-    const usable = p?.online && !p.away && p.soundOk && connected && FindBySound.supported && near && !bySound.helping;
+    const usable = p?.online && !p.away && p.soundOk && soundWith(p) && connected && FindBySound.supported && near && !bySound.helping;
     button.hidden = !on && !usable;
     if (p) button.dataset.id = p.id;
     button.setAttribute("aria-pressed", on);
