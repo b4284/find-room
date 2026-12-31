@@ -14,7 +14,8 @@ const PHASE_S = 1.1; // 推或拉，加上停住
 const MOVE_S = 0.6;
 const PHASES = 6;
 const TRIAL_S = READY_S + PHASES * PHASE_S + 0.8;
-const COMPARE_S = 3; // 自己發聲和不發聲各聽幾秒
+const COMPARE_S = 2; // 自己不發聲、小聲、大聲各聽幾秒
+const SOFT = 0.25; // 小聲是 −12 dB
 const SPARE_S = 1.2; // 另一支多響一會兒，訊息晚到時才不會太早停
 const REPLY_MS = 6000;
 
@@ -29,7 +30,7 @@ const WHY = {
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const round = (v, digits = 2) => Math.round(v * 10 ** digits) / 10 ** digits;
-$("version").textContent = `版本 ${VERSION}，都卜勒測試 1`;
+$("version").textContent = `版本 ${VERSION}，都卜勒測試 2`;
 addEventListener("hashchange", () => location.reload());
 
 // 連結是 /doppler#<房間代碼>.<金鑰>
@@ -71,6 +72,11 @@ class MotionLog {
       this.#list.push({ at, all: [a.x, a.y, a.z], own: b && b.x !== null ? [b.x, b.y, b.z] : null });
       while (now - this.#list[0].at > 15_000) this.#list.shift();
     });
+  }
+
+  /** 現在收得到資料嗎。瀏覽器擋住時不會有任何錯誤，只是一直沒有資料 */
+  get working() {
+    return this.#list.length > 0 && performance.now() - this.#list.at(-1).at < 1000;
   }
 
   /** 從 start（performance.now 的時鐘）開始 seconds 秒，t 從 0 起算 */
@@ -118,7 +124,14 @@ function startLab(audio, room) {
   const waiting = new Map(); // 在等對方的哪個回覆 → resolve
   let connected = false;
   let busy = false;
-  let problem = ""; // 上一次沒測成的原因
+
+  // 沒有動作感應器就不能推拉，一開始就說清楚
+  const checkMotion = () => {
+    $("no-motion").hidden = motion.working;
+    if (!motion.working) $("no-motion").textContent = noMotion();
+  };
+  setTimeout(checkMotion, 1000);
+  setInterval(checkMotion, 2000);
 
   const awake = new ScreenAwake();
   awake.acquire();
@@ -130,9 +143,9 @@ function startLab(audio, room) {
   });
 
   setupInvite("/doppler", `${code}.${roomKey}`, "都卜勒前後測試");
-  $("front").onclick = () => run(() => trial("front"));
-  $("back").onclick = () => run(() => trial("back"));
-  $("compare").onclick = () => run(compareOwn);
+  $("front").onclick = () => run(() => trial("front"), { facing: "front" });
+  $("back").onclick = () => run(() => trial("back"), { facing: "back" });
+  $("compare").onclick = () => run(compareOwn, { compare: "own" });
   $("copy-report").onclick = copyReport;
 
   // ---- 連線 ----
@@ -240,7 +253,7 @@ function startLab(audio, room) {
         await tell(to, { kind: "report", id, speed: packSpeed(speed), weight: packWeight(weight), snr, level, peak: peakOf(samples) });
       }
     } catch (e) {
-      problem = e.message;
+      log.push({ helping: true, failed: e.message });
     }
     await sleep(end - performance.now()); // 聲音停了才能接下一次
     setBusy(false);
@@ -249,23 +262,26 @@ function startLab(audio, room) {
 
   // ---- 推拉的那一支 ----
 
-  async function run(test) {
+  async function run(test, what) {
     if (busy) return;
     setBusy(true);
-    problem = "";
     $("setup").hidden = $("results").hidden = true;
     $("moving").hidden = false;
+    $("progress").value = 0;
     cue("準備");
     $("status").textContent = "等另一支開始發聲…";
     try {
       await test();
     } catch (e) {
-      problem = e.message;
+      // 沒測成也要留在紀錄裡，不然看起來像沒按過
+      log.push({ ...what, failed: e.message, motion: motion.working });
+      $("plot").hidden = true;
+      $("verdict").textContent = "這次沒有測成";
+      $("detail").textContent = e.message;
     }
     $("moving").hidden = true;
-    $("setup").hidden = false;
-    $("results").hidden = !log.length;
-    if (!problem) $("results").scrollIntoView({ block: "start" });
+    $("setup").hidden = $("results").hidden = false;
+    $("results").scrollIntoView({ block: "start" });
     setBusy(false);
     showStatus();
   }
@@ -281,6 +297,7 @@ function startLab(audio, room) {
   }
 
   async function trial(facing) {
+    if (!motion.working) throw new Error(noMotion());
     const own = $("own").checked;
     const id = await callPeer(TRIAL_S, own);
     const reported = own ? reply("report", id, 1000 * TRIAL_S + REPLY_MS) : null;
@@ -291,7 +308,7 @@ function startLab(audio, room) {
     await sleep(30); // 讓畫面先更新
 
     const moved = motion.since(start, TRIAL_S);
-    if (moved.length < 10 * TRIAL_S) throw new Error("收不到加速度感應器的資料。請允許「動作與方向」，或換一支手機來推拉。");
+    if (moved.length < 10 * TRIAL_S) throw new Error(noMotion());
     const moves = forwardMotion(moved);
     const heard = approachSpeed(samples, audio.rate, TONES.still);
     const mine = compareMotion(moves, heard);
@@ -332,30 +349,33 @@ function startLab(audio, room) {
     showTable();
   }
 
-  /** 不動，比較自己有發聲和沒發聲時，對方的聲音有多清楚 */
+  /** 不動，比較自己不發聲、小聲、大聲時，對方的聲音有多清楚 */
   async function compareOwn() {
-    const seconds = 2 * COMPARE_S + 0.6;
-    await callPeer(seconds, false);
+    await callPeer(3 * (COMPARE_S + 0.6), false);
     $("status").textContent = "請不要移動，也不要說話。";
     cue("不要動");
-    const hear = async () => {
-      const { samples } = await record(COMPARE_S, () => {});
-      const { snr, level } = approachSpeed(samples.slice(Math.round(0.4 * audio.rate)), audio.rate, TONES.still);
-      return { snr, level, peak: peakOf(samples) };
-    };
-    const quiet = await hear();
-    audio.play(makeTones(audio.rate, TONES.mover, COMPARE_S + 0.6));
-    await sleep(1000 * audio.latency + 100);
-    const loud = await hear();
-    log.push({ compare: "own", meters: Number($("meters").value), quiet, loud });
+    const volumes = [0, SOFT, 1];
+    const heard = [];
+    for (const [k, volume] of volumes.entries()) {
+      if (volume) {
+        audio.play(makeTones(audio.rate, TONES.mover, COMPARE_S + 0.3).map((v) => v * volume));
+        await sleep(1000 * audio.latency + 100);
+      }
+      const { samples } = await record(COMPARE_S, (t) => ($("progress").value = (k + t / COMPARE_S) / volumes.length));
+      // 開頭另外看：剛發聲時常常會先滿一下，手機才把麥克風調小
+      const steady = samples.slice(Math.round(0.5 * audio.rate));
+      const { snr, level } = approachSpeed(steady, audio.rate, TONES.still);
+      const self = approachSpeed(steady, audio.rate, TONES.mover).level; // 自己的聲音。大聲應該比小聲多 12 dB，少於這個就是被壓低了
+      heard.push({ volume, snr, level, self, first: peakOf(samples), peak: peakOf(steady), full: round(steady.filter((v) => Math.abs(v) > 0.98).length / steady.length, 4) });
+      await sleep(350); // 等這一段播完
+    }
+    log.push({ compare: "own", meters: Number($("meters").value), heard });
 
-    const middle = (list) => Math.round(list.reduce((a, b) => a + b, 0) / list.length);
-    const [a, b] = [middle(quiet.snr), middle(loud.snr)];
+    const [quiet, soft, loud] = heard.map(({ snr }) => Math.round(snr.reduce((a, b) => a + b, 0) / snr.length));
     $("plot").hidden = true;
-    $("verdict").textContent = a < 10 ? "聽不清楚另一支，沒辦法比較" : a - b >= 6 ? "自己發聲會蓋掉對方" : "自己發聲影響不大";
+    $("verdict").textContent = quiet < 10 ? "聽不清楚另一支，沒辦法比較" : quiet - loud >= 6 ? "自己發聲會蓋掉一些" : "自己發聲影響不大";
     $("detail").textContent =
-      `另一支的聲音比雜音大：自己不發聲時 ${a} dB，發聲時 ${b} dB。` +
-      (a < 10 ? "請調高音量或靠近一點再比。" : loud.peak > 0.98 ? "錄音已經滿了，請把這支的音量調低一點再比。" : "");
+      `另一支的聲音比雜音大：這支不發聲時 ${quiet} dB，小聲時 ${soft} dB，大聲時 ${loud} dB。` + (quiet < 10 ? "請調高音量或靠近一點再比。" : "");
   }
 
   // ---- 畫面 ----
@@ -389,11 +409,11 @@ function startLab(audio, room) {
         ? "等另一支手機加入。按「邀請」顯示 QR code。"
         : peers.size > 1
           ? "有超過兩支在這裡，請關掉多的。"
-          : problem || "兩支都準備好了。";
+          : "兩支都準備好了。";
   }
 
   function showTable() {
-    const trials = log.filter((r) => r.facing);
+    const trials = log.filter((r) => r.facing && !r.failed);
     $("table").hidden = false;
     $("rows").replaceChildren(
       ...Object.keys(SIDES).map((facing) => {
@@ -443,11 +463,12 @@ function startLab(audio, room) {
   async function copyReport() {
     const [peer] = peers.values();
     const text = [
-      `都卜勒測試 1 ${VERSION} ${new Date().toISOString()}`,
+      `都卜勒測試 2 ${VERSION} ${new Date().toISOString()}`,
       "facing 是實際方向，side 是判斷，mine 是推拉的一支聽到的，theirs 是另一支聽到的。match 是兩條線多像，slope 是往前 1 公尺靠近幾公尺，snr、level 是 4 個頻率的 dB，peak 是錄音最大值",
+      "volume 是自己的音量，self 是錄到自己的 dB，first 是含開頭的最大值，full 是滿載的比例，failed 是沒測成的原因",
       "front、right 是手機的速度，heard 是靠近對方的速度，每秒 20 筆，兩個字一筆，36 進位，減 648 後是公分／秒",
       `頻率 ${JSON.stringify(TONES)}`,
-      `本機 ${deviceInfo(audio)}`,
+      `本機 ${deviceInfo(audio)} | motion ${motion.working}`,
       `對方 ${peer?.info ?? "已離線"}`,
       ...log.map((r) => JSON.stringify(r)),
     ].join("\n");
@@ -463,6 +484,16 @@ function startLab(audio, room) {
     $("copy-report").textContent = done;
     setTimeout(() => ($("copy-report").textContent = "複製完整紀錄"), 2000);
   }
+}
+
+/** 收不到動作感應器時，要怎麼辦 */
+function noMotion() {
+  const how = navigator.brave
+    ? "Brave 預設會擋住。請改用 Chrome 重新開這個網址，或到 Brave 的「設定 → 網站設定 → 動作感應器」開啟，再重新整理。"
+    : globalThis.DeviceMotionEvent?.requestPermission
+      ? "請重新整理，按開始後允許「動作與方向」。"
+      : "請確認這是手機，並到瀏覽器的「設定 → 網站設定 → 動作感應器」開啟，再重新整理。";
+  return `收不到這支的動作感應器，不能推拉。${how}`;
 }
 
 function deviceInfo(audio) {
