@@ -1,15 +1,21 @@
 import { DurableObject } from "cloudflare:workers";
-import { cleanName, cleanPos, ROOM_CODE } from "./protocol.js";
+import { ROOM_CODE } from "../public/protocol.js";
 
+// 內容都由手機端對端加密（public/secure.js）。伺服器只看得到密文 data，負責轉送。
+
+const PROTOCOL = 2;
 const MAX_MEMBERS = 30;
-const MAX_MESSAGE = 1024;
-const MIN_POS_INTERVAL_MS = 500;
-const MIN_CALL_INTERVAL_MS = 2000;
-// 斷線的人保留最後位置多久（只在記憶體）
+const MAX_MESSAGE = 2048;
+const MAX_DATA = 1200;
+// 每條連線 10 秒內最多幾則。正常使用約 5 則
+const WINDOW_MS = 10_000;
+const MAX_PER_WINDOW = 60;
+// 斷線的人保留最後狀態多久（只在記憶體）
 const GHOST_TTL_MS = 30 * 60_000;
 
 const CLOSE_REPLACED = 4000;
 const CLOSE_FULL = 4001;
+const CLOSE_OUTDATED = 4002;
 
 export default {
   async fetch(request, env) {
@@ -28,10 +34,12 @@ export default {
   },
 };
 
+const isData = (data) => typeof data === "string" && data.length > 0 && data.length <= MAX_DATA;
+
 /**
  * 一個房間。狀態只放在兩個地方，都不寫入資料庫：
- * - 每條連線的 attachment：這個人的名字和最後位置（休眠後仍在）
- * - this.ghosts：已斷線者的最後位置（只在記憶體，盡力保留）
+ * - 每條連線的 attachment：這個人最後送出的密文（休眠後仍在）
+ * - this.ghosts：已斷線者最後的密文（只在記憶體，盡力保留）
  */
 export class Room extends DurableObject {
   constructor(ctx, env) {
@@ -55,29 +63,28 @@ export class Room extends DurableObject {
     } catch {
       return ws.close(1007, "bad json");
     }
-    const me = ws.deserializeAttachment();
+    let me = ws.deserializeAttachment();
     if (msg?.t === "join") return me ? undefined : this.join(ws, msg);
     if (!me) return;
 
-    if (msg?.t === "pos") {
-      const now = Date.now();
-      if (me.pos && now - me.lastPosAt < MIN_POS_INTERVAL_MS) return;
-      const pos = cleanPos(msg, now);
-      if (!pos) return;
-      this.update(ws, { ...me, pos, lastPosAt: now });
-    } else if (msg?.t === "away") {
-      this.update(ws, { ...me, away: msg.away === true });
-    } else if (msg?.t === "beacon") {
-      this.update(ws, { ...me, beacon: msg.on === "called" ? "called" : msg.on ? "self" : false });
-    } else if (msg?.t === "call") {
-      this.call(ws, me, msg.to);
-    } else if (msg?.t === "hush") {
-      this.hush(msg.to);
-    } else if (msg?.t === "leave") {
+    if (msg?.t === "leave") {
       ws.serializeAttachment(null);
       this.broadcast({ t: "gone", id: me.id });
-      ws.close(1000, "left");
+      return ws.close(1000, "left");
     }
+
+    const now = Date.now();
+    me = now - me.windowAt < WINDOW_MS ? { ...me, count: me.count + 1 } : { ...me, windowAt: now, count: 1 };
+    if (me.count > MAX_PER_WINDOW) return;
+    if (msg?.t === "state" && isData(msg.data)) {
+      me = { ...me, data: msg.data, at: now };
+      this.broadcast({ t: "peer", peer: view(me, true) }, ws);
+    } else if (msg?.t === "send" && isData(msg.data)) {
+      for (const [peerWs, peer] of this.members()) {
+        if (peer.id === msg.to) peerWs.send(JSON.stringify({ t: "msg", from: me.id, data: msg.data }));
+      }
+    }
+    ws.serializeAttachment(me);
   }
 
   async webSocketClose(ws) {
@@ -89,8 +96,9 @@ export class Room extends DurableObject {
   }
 
   async join(ws, msg) {
-    if (typeof msg.key !== "string" || msg.key.length < 16 || msg.key.length > 64) {
-      return ws.close(1008, "bad key");
+    if (msg.v !== PROTOCOL) return ws.close(CLOSE_OUTDATED, "outdated");
+    if (typeof msg.key !== "string" || msg.key.length < 16 || msg.key.length > 64 || !isData(msg.data)) {
+      return ws.close(1008, "bad join");
     }
     // key 是只有本人知道的密鑰，公開的 id 由它雜湊而來，別人無法冒用
     const id = await publicId(msg.key);
@@ -98,11 +106,9 @@ export class Room extends DurableObject {
     if (ws.deserializeAttachment()) return;
     this.pruneGhosts();
 
-    let previous = this.ghosts.get(id);
     const others = [];
     for (const [peerWs, peer] of this.members()) {
       if (peer.id === id) {
-        previous = peer;
         peerWs.serializeAttachment(null);
         peerWs.close(CLOSE_REPLACED, "replaced");
       } else {
@@ -112,49 +118,18 @@ export class Room extends DurableObject {
     if (others.length >= MAX_MEMBERS) return ws.close(CLOSE_FULL, "full");
     this.ghosts.delete(id);
 
-    const me = {
-      id,
-      name: cleanName(msg.name),
-      pos: previous?.pos ?? null,
-      lastPosAt: 0,
-      away: false,
-      beacon: false,
-    };
+    const now = Date.now();
+    const me = { id, data: msg.data, at: now, windowAt: now, count: 0 };
     ws.serializeAttachment(me);
     ws.send(
       JSON.stringify({
         t: "welcome",
-        id,
         peers: [
           ...others.map((p) => view(p, true)),
           ...[...this.ghosts.values()].map((p) => view(p, false)),
         ],
       }),
     );
-    this.broadcast({ t: "peer", peer: view(me, true) }, ws);
-  }
-
-  /** 請某個人的手機發光發聲，只有他會收到 */
-  call(ws, me, to) {
-    const now = Date.now();
-    if (now - (me.lastCallAt ?? 0) < MIN_CALL_INTERVAL_MS) return;
-    for (const [peerWs, peer] of this.members()) {
-      if (peer.id !== to || peerWs === ws) continue;
-      ws.serializeAttachment({ ...me, lastCallAt: now });
-      peerWs.send(JSON.stringify({ t: "call", from: me.name }));
-      return;
-    }
-  }
-
-  /** 請某個人的手機停下來。只能停掉別人叫起來的，不能停掉他自己按的 */
-  hush(to) {
-    for (const [peerWs, peer] of this.members()) {
-      if (peer.id === to && peer.beacon === "called") peerWs.send(JSON.stringify({ t: "hush" }));
-    }
-  }
-
-  update(ws, me) {
-    ws.serializeAttachment(me);
     this.broadcast({ t: "peer", peer: view(me, true) }, ws);
   }
 
@@ -192,22 +167,8 @@ export class Room extends DurableObject {
   }
 }
 
-/** 給其他人看的樣子。位置只送「幾毫秒前」，避免各支手機時鐘不同。 */
-function view(p, online) {
-  return {
-    id: p.id,
-    name: p.name,
-    online,
-    away: p.away,
-    beacon: online && p.beacon, // 正在發光發聲：false、"self"（自己按的）、"called"（別人叫的）
-    pos: p.pos && {
-      lat: p.pos.lat,
-      lng: p.pos.lng,
-      acc: p.pos.acc,
-      age: Math.max(0, Date.now() - p.pos.at),
-    },
-  };
-}
+/** 時間只送「幾毫秒前收到」，避免各支手機時鐘不同 */
+const view = (p, online) => ({ id: p.id, online, data: p.data, age: Math.max(0, Date.now() - p.at) });
 
 async function publicId(key) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));

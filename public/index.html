@@ -17,14 +17,20 @@
   <h1>找到彼此</h1>
   <p>進入同一個房間的人，可以看到彼此的方位和距離。</p>
   <button id="create" class="primary">建立新房間</button>
-  <form id="code-form">
-    <label for="code">或輸入房間代碼</label>
+  <form id="link-form">
+    <label for="link">或貼上邀請連結</label>
     <div class="row">
-      <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-2345" maxlength="12">
+      <input id="link" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://…">
       <button>前往</button>
     </div>
-    <p id="code-error" class="error" role="alert" hidden>代碼是 8 個英文字母和數字，請再確認一次。</p>
+    <p id="link-error" class="error" role="alert" hidden>這不是完整的邀請連結。請從「邀請」複製，要包含 # 後面那一段。</p>
   </form>
+</main>
+
+<main id="problem" class="card" hidden>
+  <h1 id="problem-title"></h1>
+  <p id="problem-text"></p>
+  <a href="/">回首頁建立新房間</a>
 </main>
 
 <main id="join" class="card" hidden>
@@ -34,7 +40,7 @@
     <input id="name" autocomplete="nickname" maxlength="16" placeholder="讓大家認得你" required>
     <button class="primary">進入房間並分享位置</button>
   </form>
-  <p class="fine">接下來手機會詢問定位權限，iPhone 還會詢問動作與方向，請都按「允許」。位置只傳給同房間的人，不寫入資料庫。</p>
+  <p class="fine">接下來手機會詢問定位權限，iPhone 還會詢問動作與方向，請都按「允許」。名字和位置會先加密，只有拿到這個房間連結的人看得到，伺服器也解不開。</p>
 </main>
 
 <main id="room" hidden>

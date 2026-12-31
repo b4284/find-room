@@ -2,51 +2,59 @@ import { Beacon } from "./beacon.js";
 import { Connection } from "./connection.js";
 import { describeAge, describeDirection, describeDistance, formatMeters, FRESH_MS, POOR_ACC, relate } from "./geo.js";
 import { setupInvite } from "./invite.js";
+import { cleanState, newRoomCode, ROOM_CODE } from "./protocol.js";
 import { drawRadar } from "./radar.js";
+import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, Locator, ScreenAwake } from "./sensors.js";
 
-const ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
-const CODE = /^[2-9a-hjkmnp-z]{8}$/;
 const SEND_EVERY_MS = 2000;
+const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太快
 const FORGET_MS = 30 * 60_000;
 const CALL_WAIT_MS = 6000;
-const CALL_AGAIN_MS = 2200; // 伺服器會忽略 2 秒內的重複呼叫
+const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
 const $ = (id) => document.getElementById(id);
 const showCode = (code) => `${code.slice(0, 4)}-${code.slice(4)}`.toUpperCase();
 
 const code = location.pathname.match(/^\/r\/([^/]+)\/?$/)?.[1]?.toLowerCase();
-if (code && CODE.test(code)) startJoin();
-else startHome(code !== undefined);
+const roomKey = location.hash.slice(1);
+// 同一頁貼上另一個房間的連結時，瀏覽器只會換掉 #，要自己重新載入
+addEventListener("hashchange", () => location.reload());
+
+if (!globalThis.crypto?.subtle) showProblem("需要 HTTPS", "這個網址不是 HTTPS，瀏覽器不會提供定位，也無法加密。請改用 https:// 開頭的網址。");
+else if (code === undefined) startHome();
+else if (!ROOM_CODE.test(code)) showProblem("連結不正確", "房間代碼有誤，請向房間裡的人重新要一次連結或 QR code。");
+else if (!isRoomKey(roomKey)) {
+  showProblem("連結少了金鑰", "房間內容有加密，金鑰在邀請連結 # 後面的那一段。請向房間裡的人要完整的連結，或掃描 QR code。");
+} else startJoin();
+
+function showProblem(title, text) {
+  $("problem").hidden = false;
+  $("problem-title").textContent = title;
+  $("problem-text").textContent = text;
+}
 
 // ---- 首頁 ----
 
-function startHome(badCode) {
+function startHome() {
   $("home").hidden = false;
-  $("code-error").hidden = !badCode;
-  $("create").onclick = () => {
-    // 字母表 31 個字，丟掉 248 以上的值，讓每個字機率相同
-    let fresh = "";
-    while (fresh.length < 8) {
-      const [n] = crypto.getRandomValues(new Uint8Array(1));
-      if (n < 248) fresh += ALPHABET[n % 31];
-    }
-    location.assign(`/r/${fresh}`);
-  };
-  $("code-form").onsubmit = (e) => {
+  $("create").onclick = () => location.assign(`/r/${newRoomCode()}#${newRoomKey()}`);
+  $("link-form").onsubmit = (e) => {
     e.preventDefault();
-    const typed = $("code").value.toLowerCase().replace(/[^a-z0-9]/g, "");
-    if (CODE.test(typed)) location.assign(`/r/${typed}`);
-    else $("code-error").hidden = false;
+    // 從聊天軟體複製時，前後可能夾著別的字
+    const [, path, key] = $("link").value.match(/(\/r\/[^\s/?#]+)[^\s#]*#([\w-]+)/) ?? [];
+    if (key && isRoomKey(key)) location.assign(`${path}#${key}`);
+    else $("link-error").hidden = false;
   };
 }
 
 // ---- 加入 ----
 
 function startJoin() {
-  // 拿掉只給 LINE 看的參數
-  history.replaceState(null, "", `/r/${code}`);
+  // 拿掉只給 LINE 看的參數，留著金鑰才能重新整理
+  history.replaceState(null, "", `/r/${code}#${roomKey}`);
+  const opening = SecureRoom.open(code, roomKey, deviceKey());
   document.title = `房間 ${showCode(code)}`;
   for (const el of document.querySelectorAll(".room-code")) el.textContent = showCode(code);
   $("join").hidden = false;
@@ -58,7 +66,7 @@ function startJoin() {
     localStorage.setItem("name", name);
     $("join").hidden = true;
     $("room").hidden = false;
-    startRoom(name);
+    startRoom(name, opening);
   };
 }
 
@@ -74,9 +82,11 @@ function deviceKey() {
 
 // ---- 房間 ----
 
-function startRoom(name) {
-  const key = deviceKey();
+/** opening：正在準備金鑰的 SecureRoom */
+function startRoom(name, opening) {
+  let room;
   const peers = new Map();
+  const locked = new Set(); // 解不開的人：用了不同的金鑰
   const startedAt = Date.now();
   let selected = null;
   let connected = false;
@@ -84,6 +94,7 @@ function startRoom(name) {
   let sentFixAt = 0;
   let sentAt = 0;
   let connection;
+  let calledAt = 0; // 上次被別人叫是什麼時候
   let call = null; // 我最近請誰發光：{ id, at, answered }
 
   // 指南針要最先呼叫：iPhone 只接受點擊當下的請求
@@ -93,20 +104,23 @@ function startRoom(name) {
     sendPosition();
     scheduleRender();
   });
-  const beacon = new Beacon((on) => connection.send({ t: "beacon", on }));
+  const beacon = new Beacon(() => sendState());
   beacon.prepare();
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
-  connect();
+  opening.then((opened) => {
+    room = opened;
+    connect();
+  });
 
   function connect() {
     fatal = null;
     const scheme = location.protocol === "https:" ? "wss" : "ws";
     connection = new Connection(`${scheme}://${location.host}/ws/${code}`, {
-      open() {
-        connection.send({ t: "join", key, name });
+      async open() {
+        connection.send({ t: "join", v: 2, key: room.memberKey, data: await room.sealState(myState()) });
       },
-      message: receive,
+      message: (msg) => inOrder(() => receive(msg)),
       down() {
         connected = false;
         scheduleRender();
@@ -119,40 +133,73 @@ function startRoom(name) {
     });
   }
 
-  function receive(msg) {
+  // 加解密都是非同步的，排隊執行才不會前後顛倒
+  let queue = Promise.resolve();
+  function inOrder(job) {
+    queue = queue.then(job).catch((e) => console.error(e));
+  }
+
+  async function receive(msg) {
     if (msg.t === "welcome") {
       connected = true;
       // 伺服器不認得的人，保留最後位置但標為斷線
       for (const p of peers.values()) p.online = false;
-      msg.peers.forEach(upsert);
-      // 要等伺服器確認加入後再送，否則會被忽略
-      sendAway();
-      if (beacon.active) connection.send({ t: "beacon", on: beacon.active });
-      sentFixAt = 0;
-      sentAt = 0;
-      sendPosition();
+      locked.clear();
+      for (const p of msg.peers) await upsert(p);
+      // 加入期間狀態可能變了，再送一次
+      sendState();
     } else if (msg.t === "peer") {
-      upsert(msg.peer);
-      if (call?.id === msg.peer.id && msg.peer.beacon) call.answered = true;
-    } else if (msg.t === "call") {
-      // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
-      if (document.visibilityState === "visible") beacon.start(`${msg.from}在找你`, "called");
-    } else if (msg.t === "hush") {
-      if (beacon.active === "called") beacon.stop();
+      await upsert(msg.peer);
+      if (call?.id === msg.peer.id && peers.get(call.id)?.beacon) call.answered = true;
+    } else if (msg.t === "msg") {
+      await receiveMessage(msg);
     } else if (msg.t === "gone") {
       peers.delete(msg.id);
+      locked.delete(msg.id);
       if (selected === msg.id) selected = null;
     }
     scheduleRender();
   }
 
-  function upsert(p) {
-    const old = peers.get(p.id);
+  async function receiveMessage({ from, data }) {
+    const sender = peers.get(from);
+    const msg = sender && (await room.openMessage(data, from));
+    if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
+    sender.msgSeq = msg.seq;
+    if (msg.kind === "hush") {
+      if (beacon.active === "called") beacon.stop();
+    } else if (msg.kind === "call") {
+      // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
+      const now = Date.now();
+      if (document.visibilityState !== "visible" || now - calledAt < CALL_AGAIN_MIN_MS) return;
+      calledAt = now;
+      beacon.start(`${sender.name}在找你`, "called");
+    }
+  }
+
+  async function upsert({ id, online, data, age }) {
+    const old = peers.get(id);
+    const opened = await room.openState(data, id);
+    if (!opened) {
+      if (online) locked.add(id);
+      else locked.delete(id);
+      // 本來看得到的人不會突然換金鑰，保留最後位置但不再當成在線
+      if (old) old.online = false;
+      return;
+    }
+    locked.delete(id);
+    const state = cleanState(opened);
+    if (old && state.seq < old.seq) return; // 舊訊息重播
     const now = Date.now();
-    peers.set(p.id, {
-      ...p,
+    peers.set(id, {
+      ...old,
+      ...state,
+      id,
+      online,
+      beacon: online && state.beacon,
       color: old?.color ?? freeColor(),
-      pos: p.pos ? { ...p.pos, at: now - p.pos.age } : (old?.pos ?? null),
+      // 總共多舊：送出時已經多舊，加上在伺服器放了多久
+      pos: state.pos ? { ...state.pos, at: now - state.pos.age - age } : (old?.pos ?? null),
       seenAt: now,
     });
   }
@@ -162,19 +209,41 @@ function startRoom(name) {
     return COLORS.find((c) => !used.includes(c)) ?? COLORS[peers.size % COLORS.length];
   }
 
-  function sendPosition() {
+  function myState() {
     const { fix } = locator;
     const now = Date.now();
-    if (!fix || fix.at === sentFixAt || now - sentAt < SEND_EVERY_MS) return;
-    const { lat, lng, acc, at } = fix;
-    if (connection?.send({ t: "pos", lat, lng, acc, age: Math.max(0, now - at) })) {
-      sentFixAt = at;
-      sentAt = now;
-    }
+    sentFixAt = fix?.at ?? 0;
+    sentAt = now;
+    return {
+      name,
+      away: document.visibilityState !== "visible",
+      beacon: beacon.active,
+      pos: fix && { lat: fix.lat, lng: fix.lng, acc: fix.acc, age: Math.max(0, now - fix.at) },
+    };
   }
 
-  function sendAway() {
-    connection.send({ t: "away", away: document.visibilityState !== "visible" });
+  /** 名字、位置、是否離開畫面、是否在發光，整包加密後送出 */
+  function sendState() {
+    if (!connected) return;
+    const sealing = room.sealState(myState());
+    outOrder(async () => connection.send({ t: "state", data: await sealing }));
+  }
+
+  let outbox = Promise.resolve();
+  function outOrder(job) {
+    outbox = outbox.then(job).catch((e) => console.error(e));
+  }
+
+  function sendMessage(to, kind) {
+    if (!connected) return false;
+    const sealing = room.sealMessage({ kind }, to);
+    outOrder(async () => connection.send({ t: "send", to, data: await sealing }));
+    return true;
+  }
+
+  function sendPosition() {
+    const { fix } = locator;
+    if (fix && fix.at !== sentFixAt && Date.now() - sentAt >= SEND_EVERY_MS) sendState();
   }
 
   const ticker = setInterval(() => {
@@ -190,8 +259,8 @@ function startRoom(name) {
   }, 1000);
 
   document.addEventListener("visibilitychange", () => {
-    if (fatal) return;
-    sendAway();
+    if (fatal || !connection) return;
+    sendState();
     if (document.visibilityState !== "visible") return beacon.stop();
     beacon.prepare();
     // 重新打開：立刻重連、重新定位、重新保持螢幕開啟
@@ -204,21 +273,21 @@ function startRoom(name) {
   $("leave").onclick = () => {
     clearInterval(ticker);
     beacon.stop();
-    connection.send({ t: "leave" });
-    connection.close();
+    connection?.send({ t: "leave" });
+    connection?.close();
     locator.stop();
     compass.stop();
     awake.release();
     location.assign("/");
   };
 
-  setupInvite(code, showCode(code));
+  setupInvite(code, roomKey, showCode(code));
 
   $("here").onclick = () => beacon.start(`${name}在這裡`, "self");
   $("call").onclick = () => {
     const { id } = $("call").dataset;
-    if (peers.get(id)?.beacon === "called") return connection.send({ t: "hush", to: id });
-    if (connection.send({ t: "call", to: id })) call = { id, at: Date.now(), answered: false };
+    if (peers.get(id)?.beacon === "called") return sendMessage(id, "hush");
+    if (sendMessage(id, "call")) call = { id, at: Date.now(), answered: false };
     scheduleRender();
   };
 
@@ -372,12 +441,15 @@ function startRoom(name) {
       list.push(["你已在另一個分頁或視窗進入這個房間。", "改用這裡", connect]);
     } else if (fatal === "full") {
       list.push(["房間已滿（最多 30 人）。", "再試一次", connect]);
+    } else if (fatal === "outdated") {
+      list.push(["網頁有新版本，請重新整理。", "重新整理", () => location.reload()]);
     } else if (!connected && now - startedAt > 2000) {
       list.push(["連線中斷，正在重新連線。畫面上的位置不會更新。"]);
     }
-    if (!isSecureContext) {
-      list.push(["這個網址不是 HTTPS，瀏覽器不會提供定位。"]);
-    } else if (locator.error === "denied") {
+    if (locked.size) {
+      list.push([`有 ${locked.size} 個人用不同的金鑰進來，你們看不到彼此。請讓對方重新掃描 QR code。`]);
+    }
+    if (locator.error === "denied") {
       list.push(["定位權限被拒絕，所以別人看不到你，也算不出距離。請在瀏覽器或系統設定允許定位後重新整理。", "重新整理", () => location.reload()]);
     } else if (locator.error === "unavailable") {
       list.push(["暫時抓不到位置，請確認手機已開啟定位，或移到戶外。"]);
