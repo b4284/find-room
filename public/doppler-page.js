@@ -30,7 +30,7 @@ const WHY = {
 const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const round = (v, digits = 2) => Math.round(v * 10 ** digits) / 10 ** digits;
-$("version").textContent = `版本 ${VERSION}，都卜勒測試 2`;
+$("version").textContent = `版本 ${VERSION}，都卜勒測試 3`;
 addEventListener("hashchange", () => location.reload());
 
 // 連結是 /doppler#<房間代碼>.<金鑰>
@@ -120,7 +120,9 @@ function deviceKey() {
 
 function startLab(audio, room) {
   const peers = new Map(); // id → { info, seq }，只有連線中的
-  const log = [];
+  const log = loadLog(); // 兩支手機的紀錄都在裡面
+  const unsent = new Set(log.filter((r) => r.key.startsWith(room.id))); // 還沒傳給另一支的
+  const parts = new Map(); // 正在收的紀錄
   const waiting = new Map(); // 在等對方的哪個回覆 → resolve
   let connected = false;
   let busy = false;
@@ -143,8 +145,8 @@ function startLab(audio, room) {
   });
 
   setupInvite("/doppler", `${code}.${roomKey}`, "都卜勒前後測試");
-  $("front").onclick = () => run(() => trial("front"), { facing: "front" });
-  $("back").onclick = () => run(() => trial("back"), { facing: "back" });
+  $("front").onclick = () => run((entry) => trial("front", entry), { facing: "front" });
+  $("back").onclick = () => run((entry) => trial("back", entry), { facing: "back" });
   $("compare").onclick = () => run(compareOwn, { compare: "own" });
   $("copy-report").onclick = copyReport;
 
@@ -170,6 +172,10 @@ function startLab(audio, room) {
   });
   let queue = Promise.resolve();
   showStatus();
+  if (log.length) {
+    showCount();
+    showTable();
+  }
   if (!joined) $("invite").showModal();
 
   async function receive(msg) {
@@ -185,11 +191,13 @@ function startLab(audio, room) {
       if (!body || !(body.seq > peer.seq)) return; // 解不開，或是舊訊息重播
       peer.seq = body.seq;
       if (body.kind === "go") help(msg.from, body);
+      else if (body.kind === "log") receiveLog(body);
       else waiting.get(`${body.kind} ${body.id}`)?.(body);
       return;
     }
     if (peers.size) $("invite").close();
     showStatus();
+    if (!busy) shareLog();
   }
 
   async function updatePeer(p) {
@@ -214,6 +222,44 @@ function startLab(audio, room) {
       const timer = setTimeout(done, ms, null);
       waiting.set(key, done);
     });
+  }
+
+  // ---- 紀錄：一有變化就存起來，並傳給另一支。重新載入、中途失敗，或從哪一支複製，都不會少 ----
+
+  function save(entry, more = {}) {
+    Object.assign(entry, more);
+    if (!log.includes(entry)) log.push(entry);
+    try {
+      localStorage.setItem("doppler-log", JSON.stringify({ code, log }));
+    } catch {
+      // 存不下時，至少這個網頁裡還有
+    }
+    showCount();
+  }
+
+  async function shareLog() {
+    const [to] = peers.keys();
+    if (!to || peers.size !== 1 || !connection.ready) return;
+    for (const entry of unsent) {
+      unsent.delete(entry);
+      // 一則訊息最多 1200 個字，加密前要切成小段。中文先換成 \u 的寫法，長度才算得準
+      const text = JSON.stringify(entry).replace(/[^ -~]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+      const pieces = text.match(/.{1,450}/g);
+      for (const [i, piece] of pieces.entries()) await tell(to, { kind: "log", key: entry.key, i, of: pieces.length, piece });
+    }
+  }
+
+  function receiveLog({ key, i, of, piece }) {
+    if (typeof key !== "string" || typeof piece !== "string" || !(of > 0 && of <= 20) || !(i >= 0 && i < of)) return;
+    if (i === 0) parts.set(key, []);
+    const got = parts.get(key);
+    if (got?.push(piece) !== of) return;
+    parts.delete(key);
+    const entry = JSON.parse(got.join(""));
+    if (entry.key !== key || key.startsWith(room.id)) return;
+    save(log.find((r) => r.key === key) ?? entry, entry);
+    showTable();
+    showStatus();
   }
 
   // ---- 錄音 ----
@@ -253,7 +299,7 @@ function startLab(audio, room) {
         await tell(to, { kind: "report", id, speed: packSpeed(speed), weight: packWeight(weight), snr, level, peak: peakOf(samples) });
       }
     } catch (e) {
-      log.push({ helping: true, failed: e.message });
+      save({ key: `${room.id}-${Date.now()}`, phone: phoneName(), helping: true, failed: e.message });
     }
     await sleep(end - performance.now()); // 聲音停了才能接下一次
     setBusy(false);
@@ -265,25 +311,33 @@ function startLab(audio, room) {
   async function run(test, what) {
     if (busy) return;
     setBusy(true);
+    // 一按就先記下來，之後不管發生什麼事，都看得出按過
+    const entry = { key: `${room.id}-${Date.now()}`, at: new Date().toISOString().slice(11, 19), phone: phoneName(), ...what, state: "started" };
+    save(entry);
     $("setup").hidden = $("results").hidden = true;
     $("moving").hidden = false;
     $("progress").value = 0;
     cue("準備");
     $("status").textContent = "等另一支開始發聲…";
     try {
-      await test();
+      await test(entry);
+      save(entry, { state: "done" });
     } catch (e) {
       // 沒測成也要留在紀錄裡，不然看起來像沒按過
-      log.push({ ...what, failed: e.message, motion: motion.working });
+      const where = e.name === "Error" ? undefined : String(e.stack).slice(0, 300); // 程式出錯時才需要
+      save(entry, { state: "failed", failed: e.message, where, motion: motion.working });
       $("plot").hidden = true;
       $("verdict").textContent = "這次沒有測成";
       $("detail").textContent = e.message;
     }
+    showTable();
     $("moving").hidden = true;
     $("setup").hidden = $("results").hidden = false;
     $("results").scrollIntoView({ block: "start" });
     setBusy(false);
     showStatus();
+    unsent.add(entry);
+    shareLog().catch((e) => console.error(e));
   }
 
   /** 請對方開始發聲，等它準備好 */
@@ -296,7 +350,7 @@ function startLab(audio, room) {
     return id;
   }
 
-  async function trial(facing) {
+  async function trial(facing, entry) {
     if (!motion.working) throw new Error(noMotion());
     const own = $("own").checked;
     const id = await callPeer(TRIAL_S, own);
@@ -323,8 +377,7 @@ function startLab(audio, room) {
     const { side, why } = by === "mine" ? mine : theirs;
     const brief = (r) =>
       r && { side: r.side, why: r.why, match: round(r.match), slope: round(r.slope), lag: r.lag, clear: round(r.clear), snr: r.snr, level: r.level, peak: r.peak };
-    log.push({
-      facing,
+    save(entry, {
       side,
       by,
       meters: Number($("meters").value),
@@ -346,11 +399,10 @@ function startLab(audio, room) {
     $("verdict").textContent = side ? `判斷：另一支在${SIDES[side]}` : "分不出前後";
     $("detail").textContent = !side ? WHY[why] : right ? "和實際相符。" : `和實際不符，實際在${SIDES[facing]}。`;
     drawChart(mine.front, by === "mine" ? mine.heard : theirs.heard, by === "mine" ? mine.lag : theirs.lag);
-    showTable();
   }
 
   /** 不動，比較自己不發聲、小聲、大聲時，對方的聲音有多清楚 */
-  async function compareOwn() {
+  async function compareOwn(entry) {
     await callPeer(3 * (COMPARE_S + 0.6), false);
     $("status").textContent = "請不要移動，也不要說話。";
     cue("不要動");
@@ -369,7 +421,7 @@ function startLab(audio, room) {
       heard.push({ volume, snr, level, self, first: peakOf(samples), peak: peakOf(steady), full: round(steady.filter((v) => Math.abs(v) > 0.98).length / steady.length, 4) });
       await sleep(350); // 等這一段播完
     }
-    log.push({ compare: "own", meters: Number($("meters").value), heard });
+    save(entry, { meters: Number($("meters").value), heard });
 
     const [quiet, soft, loud] = heard.map(({ snr }) => Math.round(snr.reduce((a, b) => a + b, 0) / snr.length));
     $("plot").hidden = true;
@@ -403,6 +455,7 @@ function startLab(audio, room) {
   function showStatus() {
     setBusy(busy);
     if (busy) return;
+    $("results").hidden = !log.length; // 忙的時候可能收到了另一支的紀錄
     $("status").textContent = !connected
       ? "連線中…"
       : peers.size === 0
@@ -412,9 +465,18 @@ function startLab(audio, room) {
           : "兩支都準備好了。";
   }
 
+  /** 複製前就看得出紀錄裡有沒有少 */
+  function showCount() {
+    const pushes = log.filter((r) => r.facing);
+    const failed = pushes.filter((r) => r.state !== "done").length;
+    const compares = log.filter((r) => r.compare).length;
+    $("count").textContent =
+      `紀錄裡有推拉 ${pushes.length} 次${failed ? `（其中 ${failed} 次沒測成）` : ""}、比較 ${compares} 次。兩支手機的都會放在一起，從哪一支複製都可以。`;
+  }
+
   function showTable() {
-    const trials = log.filter((r) => r.facing && !r.failed);
-    $("table").hidden = false;
+    const trials = log.filter((r) => r.facing && r.state === "done");
+    $("table").hidden = !trials.length;
     $("rows").replaceChildren(
       ...Object.keys(SIDES).map((facing) => {
         const mine = trials.filter((r) => r.facing === facing);
@@ -463,14 +525,14 @@ function startLab(audio, room) {
   async function copyReport() {
     const [peer] = peers.values();
     const text = [
-      `都卜勒測試 2 ${VERSION} ${new Date().toISOString()}`,
-      "facing 是實際方向，side 是判斷，mine 是推拉的一支聽到的，theirs 是另一支聽到的。match 是兩條線多像，slope 是往前 1 公尺靠近幾公尺，snr、level 是 4 個頻率的 dB，peak 是錄音最大值",
+      `都卜勒測試 3 ${VERSION} ${new Date().toISOString()}`,
+      "phone 是拿來推拉的那一支，facing 是實際方向，side 是判斷，mine 是推拉的一支聽到的，theirs 是另一支聽到的。match 是兩條線多像，slope 是往前 1 公尺靠近幾公尺，snr、level 是 4 個頻率的 dB，peak 是錄音最大值",
       "volume 是自己的音量，self 是錄到自己的 dB，first 是含開頭的最大值，full 是滿載的比例，failed 是沒測成的原因",
       "front、right 是手機的速度，heard 是靠近對方的速度，每秒 20 筆，兩個字一筆，36 進位，減 648 後是公分／秒",
       `頻率 ${JSON.stringify(TONES)}`,
       `本機 ${deviceInfo(audio)} | motion ${motion.working}`,
       `對方 ${peer?.info ?? "已離線"}`,
-      ...log.map((r) => JSON.stringify(r)),
+      ...log.map(({ key, ...r }) => JSON.stringify(r)),
     ].join("\n");
     $("report").value = text;
     $("report").hidden = false;
@@ -485,6 +547,18 @@ function startLab(audio, room) {
     setTimeout(() => ($("copy-report").textContent = "複製完整紀錄"), 2000);
   }
 }
+
+/** 上次留下的紀錄。只留同一個測試的，開新的測試就清空 */
+function loadLog() {
+  try {
+    const saved = JSON.parse(localStorage.getItem("doppler-log"));
+    return saved.code === code ? saved.log : [];
+  } catch {
+    return [];
+  }
+}
+
+const phoneName = () => navigator.userAgent.match(/iPhone|iPad|Android|Windows|Mac/)?.[0] ?? "其他";
 
 /** 收不到動作感應器時，要怎麼辦 */
 function noMotion() {
