@@ -42,6 +42,16 @@ export class SoundAudio {
     return this.#end;
   }
 
+  /** 錄到第幾秒了，和 time 用同一個時鐘 */
+  get recorded() {
+    return this.#end / this.rate;
+  }
+
+  /** 播放的時鐘，秒 */
+  get time() {
+    return this.ctx.currentTime;
+  }
+
   get working() {
     return this.ctx.state === "running" && this.track.readyState === "live" && !this.track.muted;
   }
@@ -64,13 +74,14 @@ export class SoundAudio {
     return Math.min(this.ctx.outputLatency || 0.1, 1);
   }
 
-  play(samples) {
+  /** at：什麼時候（time 的時鐘），省略就是現在 */
+  play(samples, at = 0) {
     const buffer = this.ctx.createBuffer(1, samples.length, this.rate);
     buffer.copyToChannel(samples, 0);
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.ctx.destination);
-    source.start();
+    source.start(at);
   }
 
   /** 從 start 到現在的錄音 */

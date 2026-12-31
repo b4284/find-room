@@ -83,15 +83,16 @@ export function makeTrain(rate, signal) {
  * 從這一輪的錄音量出兩段聲音的間隔（秒）。first：這台是不是先發聲的。
  * 成功時有 gap；other.clear 是 false 時，直達聲可能被擋住，距離不可靠。失敗時 error 是 "own"（聽不到自己）或 "other"（聽不到對方）。
  * 聽得到但 4 個音對不起來時，加上 "-broken"：錄音中途掉了一小段，或混進別的聲音。
+ * most：兩段聲音的開頭最多隔幾秒，免得找到自己的下一段。
  */
-export function measureGap(samples, rate, ownSignal, otherSignal, first) {
+export function measureGap(samples, rate, ownSignal, otherSignal, first, most = Infinity) {
   const levels = matchedFilter(samples, rate);
   const span = Math.round(TRAIN_S * rate);
   const own = findTrain(levels, rate, ownSignal, 0, samples.length - span);
   if (own.error !== undefined) return { error: `own${own.error}`, own };
   // 自己的聲音通常大得多，所以先找到它，再到它的前面或後面找對方的
   const other = first
-    ? findTrain(levels, rate, otherSignal, own.at + span + Math.round(0.1 * rate), samples.length - span, true)
+    ? findTrain(levels, rate, otherSignal, own.at + span + Math.round(0.1 * rate), Math.min(samples.length - span, own.at + Math.round(most * rate)), true)
     : findTrain(levels, rate, otherSignal, 0, own.at - span, true);
   if (other.error !== undefined) return { error: `other${other.error}`, own, other };
   return { gap: Math.abs(other.at - own.at) / rate, own, other };

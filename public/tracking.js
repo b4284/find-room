@@ -22,7 +22,10 @@ const REACH = [0, 0.25, 0.45, 0.6]; // 手機離身體中心多遠，公尺
 const STRIDE = [0, 0.4, 0.6, 0.75]; // 一步多長，公尺。0 是原地踏步轉身
 const SKEW = [-15, 0, 15]; // 走的方向和手機朝向差幾度
 
-const SPREAD = 0.12; // 直達聲的誤差，公尺
+// 直達聲的誤差，公尺。實測的 4 圈裡，和同一圈的其他次相比，一半差 0.03 以內，八成差 0.07 以內
+const SPREAD = 0.08;
+// 相鄰的兩次共用一段聲音，錯會一起錯，不能當成兩次獨立的量測
+const WORTH = 0.5;
 const BLOCKED_SPREAD = 0.4; // 直達聲被擋住時
 const LATE = 4; // 錯把反射當成直達時，最多多算幾公尺
 const WRONG = 0.12; // 直達聲仍然量錯的機會
@@ -99,7 +102,7 @@ export class Tracker {
             const off = p.meters - Math.sqrt(Math.max(0, d * d + square - 2 * d * along));
             // 量錯時只會偏遠，因為反射一定比直達慢
             const late = off > -spread && off < LATE ? wrong / LATE : 0;
-            logs[i] += Math.log(height * Math.exp(sharp * off * off) + late + 1e-4);
+            logs[i] += WORTH * Math.log(height * Math.exp(sharp * off * off) + late + 1e-4);
           }
         }
       }
