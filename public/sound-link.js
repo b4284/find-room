@@ -27,8 +27,13 @@ const GIVE_UP = 8; // 連續幾次量不到，就重新對時
 
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-/** 找人時只傳算距離需要的數字 */
-const brief = ({ gap, error, other }) => ({ gap, error, other: other && { clear: other.clear, rise: other.rise } });
+/** 找人時只傳算距離需要的數字，加上清不清楚（snr，dB），回報問題時才知道是哪一台聽不到 */
+const brief = ({ gap, error, own, other }) => ({
+  gap,
+  error,
+  own: own?.snr,
+  other: other && { clear: other.clear, rise: other.rise, snr: other.snr, speed: other.speed || undefined },
+});
 
 export class SoundLink {
   #waiting = new Map(); // 正在等的回覆

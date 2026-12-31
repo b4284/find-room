@@ -89,3 +89,33 @@ test("數得出步數，拿著不動或慢慢轉時不會亂數", () => {
   assert.ok(Math.abs(walking - 36) <= 3, `數成 ${walking} 步`);
   assert.equal(count((t) => 9.8 + 0.3 * Math.sin(2 * Math.PI * 0.4 * t) + 0.2 * gaussian(rnd)), 0);
 });
+
+test("走動卻沒數到步時，不會把走動當成轉身而指錯方向", () => {
+  let shown = 0;
+  let wrong = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const rnd = random(seed * 6007);
+    const tracker = new Tracker();
+    const away = 3 + 3 * rnd();
+    const reach = 0.25 + 0.3 * rnd();
+    const me = { x: 0, y: 0, turn: 360 * rnd() };
+    let walk = false;
+    for (let i = 0; i < 450; i++) {
+      if (i % 60 === 0) walk = rnd() < 0.5;
+      me.turn += walk ? 1.8 : 4.5;
+      if (walk) {
+        me.x += 0.045 * Math.sin(rad(me.turn));
+        me.y += 0.045 * Math.cos(rad(me.turn));
+      }
+      if (i % 7 !== 6) continue;
+      const [px, py] = [me.x + reach * Math.sin(rad(me.turn)), me.y + reach * Math.cos(rad(me.turn))];
+      tracker.add({ turn: me.turn, meters: Math.hypot(px, away - py) + 0.03 * gaussian(rnd), blocked: false, at: i * 100 });
+      const guess = tracker.estimate(i * 100);
+      if (!guess?.sure) continue;
+      shown++;
+      if (Math.abs(norm180(guess.turn - (Math.atan2(-me.x, away - me.y) * 180) / Math.PI)) > 60) wrong++;
+    }
+  }
+  assert.ok(shown > 50, `只有 ${shown} 次有方向`);
+  assert.ok(wrong <= shown * 0.08, `${shown} 次裡有 ${wrong} 次指錯`);
+});

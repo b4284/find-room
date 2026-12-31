@@ -182,12 +182,15 @@ export class StepFilter {
   #smooth = 0;
   #ready = true;
   #last = -Infinity;
+  /** 最近晃得多大（m/s²），用來看步數是不是漏數 */
+  shake = 0;
 
   /** size：加速度的大小，含重力。at：毫秒。這一刻剛好走了一步時回傳 true */
   push(size, at) {
     this.#level ??= size;
     this.#level += 0.02 * (size - this.#level);
     this.#smooth += 0.3 * (size - this.#level - this.#smooth);
+    this.shake += 0.02 * (Math.abs(this.#smooth) - this.shake);
     if (this.#smooth < STEP_DOWN) this.#ready = true;
     if (!this.#ready || this.#smooth < STEP_UP || at - this.#last < STEP_GAP_MS) return false;
     this.#ready = false;
@@ -199,9 +202,15 @@ export class StepFilter {
 /** 數步。沒有加速度感應器或沒有權限時，就一直沒有步數 */
 export class StepCounter {
   #filter = new StepFilter();
+  #heard = false;
 
   constructor(onStep) {
     this.onStep = onStep;
+  }
+
+  /** 還沒收到加速度感應器的資料時是 null */
+  get shake() {
+    return this.#heard ? Math.round(this.#filter.shake * 100) / 100 : null;
   }
 
   /** iPhone 規定要在點擊的當下詢問 */
@@ -216,6 +225,8 @@ export class StepCounter {
   }
 
   #on = ({ accelerationIncludingGravity: a }) => {
-    if (a && a.x !== null && this.#filter.push(Math.hypot(a.x, a.y, a.z), Date.now())) this.onStep();
+    if (!a || a.x === null) return;
+    this.#heard = true;
+    if (this.#filter.push(Math.hypot(a.x, a.y, a.z), Date.now())) this.onStep();
   };
 }

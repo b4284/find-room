@@ -141,7 +141,7 @@ export class FindBySound {
     const seen = { ...nothing, meters: s.last.meters, blocked: s.last.blocked };
     if (s.last.meters < BESIDE_M) return { ...seen, text: "就在旁邊，看看四周" };
     if (!s.source) return { ...seen, text: "聲音量到的距離。這台沒有方向感應器，算不出方向" };
-    if (!s.found) return { ...seen, text: s.hadFound ? "走動後方向不夠準了，慢慢轉一轉" : "慢慢轉一圈，或往旁邊走幾步，就能看出方向" };
+    if (!s.found) return { ...seen, text: s.hadFound ? "方向不夠準了。站在原地，慢慢轉一圈" : "站在原地，慢慢轉一圈，就能看出方向" };
     return {
       ...seen,
       angle: norm180(s.found.turn - this.#turns.read(s.source)),
@@ -187,8 +187,8 @@ export class FindBySound {
       const meters = r.blocked ? r.around : Math.min(guess?.meters ?? Infinity, r.meters + 0.3);
       s.last = { at: now, blocked: r.blocked, meters: Math.max(0, meters) };
     }
-    const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10 };
-    this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, ...r, guess: short(guess) });
+    const short = (g) => g && { turn: Math.round(g.turn), error: g.error, meters: Math.round(g.meters * 10) / 10, sure: g.sure || undefined, fit: g.fit };
+    this.log.push({ t: now, turn: turn === null ? null : Math.round(turn), source: s.source, heading: this.compass.heading && Math.round(this.compass.heading), steps: s.tracker.steps, shake: this.#steps.shake, ...r, guess: short(guess) });
     if (this.log.length > KEEP_LOG) this.log.shift();
     this.onChange();
   }
