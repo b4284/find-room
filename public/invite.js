@@ -17,9 +17,10 @@ function drawQr(text) {
 }
 
 /** 「邀請」視窗：QR code、傳送連結、複製連結 */
-export function setupInvite(code, codeText) {
+export function setupInvite(code, roomKey, codeText) {
   // openExternalBrowser 讓 LINE 用手機的瀏覽器開啟，內建瀏覽器常拿不到定位
-  const url = `${location.origin}/r/${code}?openExternalBrowser=1`;
+  // # 後面是金鑰，瀏覽器不會送給伺服器
+  const url = `${location.origin}/r/${code}?openExternalBrowser=1#${roomKey}`;
   const dialog = $("invite");
   drawQr(url);
   if (["localhost", "127.0.0.1"].includes(location.hostname)) {

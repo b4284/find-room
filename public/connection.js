@@ -2,7 +2,7 @@ const PING_MS = 10_000;
 const DEAD_MS = 25_000;
 const RETRY_MS = [500, 1000, 2000, 4000, 8000];
 // 這些原因重連也沒用，要讓使用者決定
-export const FATAL = { 4000: "replaced", 4001: "full" };
+export const FATAL = { 4000: "replaced", 4001: "full", 4002: "outdated" };
 
 /** 會自動重連的房間連線。handlers：open()、message(msg)、down()、fatal(reason) */
 export class Connection {

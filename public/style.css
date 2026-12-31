@@ -28,6 +28,7 @@ label { display: block; font-weight: 600; margin-bottom: 6px; }
 .room-code { font-variant-numeric: tabular-nums; letter-spacing: .04em; font-weight: 700; white-space: nowrap; }
 .error { color: #b3261e; margin-top: 8px; }
 @media (prefers-color-scheme: dark) { .error { color: #ffb4ab; } }
+a { color: var(--accent); font-weight: 600; }
 .fine { color: var(--muted); font-size: 15px; }
 
 .card { display: grid; gap: 20px; padding-top: 12vh; }
