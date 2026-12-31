@@ -6,16 +6,28 @@
 //                   ←       sound-yes 或 sound-no（why：refused、mic、busy）
 //   （用 SoundLink 的 follow，不停輪流發聲）
 //   sound-end       ↔       任一方關掉
+//
+// 對方是 app 時只發聲（oneWay，訊息裡是 mode: "beacon"，和 beacon.js 的發光發聲無關）：
+// 不管誰找誰，都由網頁發聲、app 聽，箭頭顯示在 app 上。網頁不開麥克風。
+//
+//   app 找網頁                                     網頁找 app
+//   app → 網頁  sound-ask { mode }                 網頁 → app  sound-ask { mode, band }
+//   網頁 → app  sound-yes { mode, band }           app → 網頁  sound-yes { mode }
+//   之後都一樣，何時響、何時停由 app 決定：
+//   app → 網頁  relay { id, limit }                發到第 limit 段之前；limit 是 0 就安靜，但還連著
+//   不需要聲音時，app 也要每隔一陣子送 limit: 0，網頁 30 秒沒收到 relay 就結束
 import { norm180 } from "./geo.js";
 import { median } from "./ranging.js";
 import { newRoomKey } from "./secure.js";
 import { StepCounter, TurnSensor } from "./sensors.js";
 import { canUseSound, micProblem, SoundAudio } from "./sound-audio.js";
+import { SoundCaller } from "./sound-caller.js";
 import { SoundLink } from "./sound-link.js";
 import { Tracker } from "./tracking.js";
 
 const ASK_MS = 45_000; // 等對方按同意
 const IDLE_MS = 30_000; // 這麼久沒有收到對方的量測，就關掉麥克風
+const ONE_WAY = "beacon"; // 訊息裡的 mode
 const LOST_MS = 20_000; // 這麼久沒有回應，就當作對方離開了
 const DEAF = 6; // 連續幾次量不到，就提醒
 const FRESH_MS = 8000; // 量到的東西顯示多久
@@ -38,11 +50,15 @@ const $ = (id) => document.getElementById(id);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 export class FindBySound {
+  /** 能不能錄音，兩邊都要發聲時才需要 */
   static supported = canUseSound;
+  /** 能不能只發聲 */
+  static canCall = SoundCaller.supported;
 
   /**
    * 進行中的這一次：
-   * { role: "seek" | "help", phase: "mic" | "asking" | "asked" | "on", id, partner, name, audio, link, … }
+   * { role: "seek" | "help", phase: "mic" | "asking" | "asked" | "ready" | "on", id, partner, name, audio, link, … }
+   * oneWay：這台只發聲，由對方聽
    */
   #now = null;
   #allowed = new Set(); // 同意過誰
@@ -50,11 +66,14 @@ export class FindBySound {
   #timer;
   #turns;
   #steps;
+  #caller;
+  #band = "v1";
   log = []; // 每次量測的紀錄，只留在這支手機，使用者自己複製才會帶走
 
   /** send(to, body)：送加密訊息給一個人。quiet()：量測前停掉別的聲音。onChange()：有新東西要顯示 */
   constructor({ compass, roomKey, send, quiet, onChange }) {
     Object.assign(this, { compass, roomKey, send, quiet, onChange });
+    this.#caller = new SoundCaller(roomKey, onChange);
     this.#turns = new TurnSensor(compass);
     this.#steps = new StepCounter(() => this.#step());
     $("sound-yes").onclick = () => this.#accept();
@@ -63,6 +82,16 @@ export class FindBySound {
     $("sound").addEventListener("close", () => {
       if (!$("sound").open && this.#now?.phase === "asked") this.#refuse();
     });
+  }
+
+  /** 進房間的那一下點擊時呼叫，之後才能自動發聲 */
+  prepare() {
+    this.#caller.prepare();
+  }
+
+  /** 這台正在只發聲給 app 聽 */
+  get calling() {
+    return this.#now?.phase === "on" && this.#now.oneWay === true;
   }
 
   /** 正在用聲音，或正在等麥克風和對方 */
@@ -80,12 +109,19 @@ export class FindBySound {
     return this.#now?.role === "help" && this.#now.phase === "on" ? this.#now.name : null;
   }
 
-  /** 按鈕：打開、關掉，或改找另一個人。要在點擊的當下呼叫，瀏覽器才准發聲 */
-  async toggle(partner, name) {
+  /** 按鈕：打開、關掉，或改找另一個人。要在點擊的當下呼叫，瀏覽器才准發聲。oneWay：只發聲，由對方聽 */
+  async toggle(partner, name, oneWay = false) {
     const off = this.seeking === partner;
     this.stop();
     if (off) return;
     this.#note = null;
+    if (oneWay) {
+      this.#caller.prepare();
+      const s = (this.#now = { role: "seek", phase: "asking", id: newRoomKey(), partner, name, oneWay });
+      this.send(partner, { kind: "sound-ask", id: s.id, mode: ONE_WAY, band: this.#band });
+      this.#timer = setTimeout(() => this.#end(s, `${name}沒有回應，請確認對方開著 app`), ASK_MS);
+      return this.onChange();
+    }
     const s = (this.#now = { role: "seek", phase: "mic", id: newRoomKey(), partner, name });
     this.#steps.start();
     this.onChange();
@@ -99,14 +135,20 @@ export class FindBySound {
 
   /** 收到房間裡的人的訊息。不是這裡要處理的就忽略 */
   receive(from, name, body) {
-    if (body.kind === "sound-ask") return this.#asked(from, name, String(body.id));
+    if (body.kind === "sound-ask") return this.#asked(from, name, String(body.id), body.mode === ONE_WAY);
     const s = this.#now;
     // 同意之前，或不是同意的那個人，都不能讓這支手機發聲或分析錄音
     if (!s || s.partner !== from) return;
-    if (body.kind === "sound-yes" && body.id === s.id && s.phase === "asking") this.#seek(s);
-    else if (body.kind === "sound-no" && body.id === s.id) this.#end(s, (REFUSED[body.why] ?? REFUSED.refused)(s.name));
+    if (body.kind === "relay" && s.oneWay && s.phase === "ready") s.early = body; // app 可能在這台準備好之前就請它發聲
+    else if (body.kind === "sound-yes" && body.id === s.id && s.phase === "asking") {
+      if (!s.oneWay) this.#seek(s);
+      else if (body.mode === ONE_WAY) this.#call(s);
+      else this.#end(s, `${s.name}的 app 需要更新`);
+    } else if (body.kind === "sound-no" && body.id === s.id) this.#end(s, (REFUSED[body.why] ?? REFUSED.refused)(s.name));
     else if (body.kind === "sound-end" && body.id === s.id) this.#end(s, `${s.name}關掉了聲音`);
-    else if (s.phase === "on") {
+    else if (s.phase === "on" && s.oneWay) {
+      if (body.kind === "relay") this.#sound(s, body);
+    } else if (s.phase === "on") {
       if (body.kind === "relay") this.#watch(s);
       s.link.receive(from, body);
     }
@@ -117,12 +159,34 @@ export class FindBySound {
     if (this.#now?.partner === id) this.#end(this.#now, `${this.#now.name}離開了房間`);
   }
 
+  /** 只發聲時用不用 15–19 kHz，實測比較用。正在用聲音就先結束，再按一次才用新的 */
+  get ultra() {
+    return this.#band === "ultra";
+  }
+  set ultra(on) {
+    this.#band = on ? "ultra" : "v1";
+    this.rest();
+  }
+
+  /** 這台發不發得出 15–19 kHz */
+  get canUltra() {
+    return this.#caller.canUltra;
+  }
+
+  /** 先停止只發聲，讓這台改做別的事。對方再問時不必重新同意 */
+  rest() {
+    const s = this.#now;
+    if (!s?.oneWay || s.phase === "asked") return;
+    this.send(s.partner, { kind: "sound-end", id: s.id });
+    this.#end(s);
+  }
+
   /** 關掉，也告訴對方 */
   stop() {
     const s = this.#now;
     if (!s) return;
     if (s.phase === "asked") return this.#refuse();
-    if (s.role === "help") this.#allowed.delete(s.partner); // 自己關掉的，下次要重新問
+    if (s.role === "help" || s.oneWay) this.#allowed.delete(s.partner); // 自己關掉的，下次要重新問
     if (s.phase !== "mic") this.send(s.partner, { kind: "sound-end", id: s.id });
     this.#end(s);
   }
@@ -139,7 +203,13 @@ export class FindBySound {
     }
     const nothing = { meters: null, blocked: false, angle: null, error: null };
     if (s.phase === "mic") return { ...nothing, text: "請允許使用麥克風" };
-    if (s.phase === "asking") return { ...nothing, text: `等${s.name}在手機上按同意…` };
+    if (s.phase === "asking" || s.phase === "ready") return { ...nothing, text: s.oneWay ? `等${s.name}的 app 回應…` : `等${s.name}在手機上按同意…` };
+    if (s.oneWay) {
+      const text = this.#caller.sounding
+        ? `正在發出聲音，${s.name}的 app 會指出你在哪裡。請在原地等，音量調到最大`
+        : `已連上${s.name}的 app，它需要時會請這支手機發出聲音。請在原地等`;
+      return { ...nothing, text };
+    }
     const deaf = s.failed >= DEAF;
     if (!s.last || now - s.last.at > FRESH_MS) {
       return { ...nothing, text: deaf ? `聽不到${s.name}的手機。兩支都調到最大聲，停一下，或走近一點` : `正在聽${s.name}的手機…` };
@@ -221,9 +291,14 @@ export class FindBySound {
 
   // ---- 對方這一邊 ----
 
-  #asked(from, name, id) {
+  #asked(from, name, id, oneWay) {
     const s = this.#now;
     if (s) {
+      // app 的使用者也按了找我。我已經按過找他，不必再問
+      if (oneWay && s.oneWay && s.partner === from && s.phase !== "asked") {
+        clearTimeout(this.#timer);
+        return this.#call(Object.assign(s, { role: "help", id }));
+      }
       // 兩個人同時找對方：編號小的那個去找，另一個幫忙
       if (s.role === "seek" && s.partner === from && s.phase === "asking") {
         if (id > s.id) return;
@@ -240,12 +315,30 @@ export class FindBySound {
       this.#end(s);
     }
     if (document.visibilityState !== "visible") return;
-    this.#now = { role: "help", phase: "asked", id, partner: from, name };
-    if (this.#allowed.has(from)) return this.#accept();
+    const asked = (this.#now = { role: "help", phase: "asked", id, partner: from, name, oneWay });
+    if (!this.#allowed.has(from)) return this.#show(asked);
+    if (!oneWay) return this.#accept();
+    // 沒有新的點擊時，瀏覽器不一定准發聲。不准就再問一次
+    this.#timer = setTimeout(() => this.#end(asked), ASK_MS);
+    this.#caller.ready().then((ok) => {
+      if (this.#now !== asked || asked.phase !== "asked") return;
+      clearTimeout(this.#timer);
+      if (ok) this.#accept();
+      else this.#show(asked);
+    });
+  }
+
+  /** 跳出詢問 */
+  #show(asked) {
+    const { name, oneWay } = asked;
+    $("sound-how").textContent = oneWay
+      ? "同意後，這支手機會一直發出短音，對方的 app 聽聲音就知道你在哪裡。不會用到麥克風。"
+      : "同意後，兩支手機會輪流發出短音，用聲音走的時間算距離。按一次就好，之後照常使用。";
+    $("sound-privacy").hidden = oneWay;
+    $("sound-yes").textContent = oneWay ? "同意，開始發出聲音" : "同意，並允許麥克風";
     $("sound-title").textContent = `${name}想用聲音找你`;
     $("sound").showModal();
     navigator.vibrate?.([200, 100, 200]);
-    const asked = this.#now;
     this.#timer = setTimeout(() => this.#end(asked), ASK_MS);
   }
 
@@ -260,8 +353,10 @@ export class FindBySound {
     const s = this.#now;
     if (s?.phase !== "asked") return;
     clearTimeout(this.#timer);
-    s.phase = "mic";
-    $("sound").close();
+    if (s.oneWay) this.#caller.prepare(); // 趁點擊的當下
+    s.phase = s.oneWay ? "ready" : "mic";
+    if ($("sound").open) $("sound").close();
+    if (s.oneWay) return this.#call(s);
     if (await this.#openAudio(s)) {
       this.#allowed.add(s.partner);
       this.#help(s);
@@ -276,13 +371,43 @@ export class FindBySound {
     this.onChange();
   }
 
-  /** 對方一直沒有發起量測時，不要讓麥克風一直開著 */
+  /** 對方一直沒有發起量測時，不要讓麥克風或聲音一直開著 */
   #watch(s) {
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.send(s.partner, { kind: "sound-end", id: s.id });
-      this.#end(s);
+      this.#end(s, s.role === "seek" ? `${s.name}沒有回應了` : undefined);
     }, IDLE_MS);
+  }
+
+  // ---- 只發聲，由 app 聽 ----
+
+  /** 準備好，等 app 送 relay 才發聲 */
+  async #call(s) {
+    const { id } = s;
+    this.#caller.hush();
+    s.phase = "ready";
+    const ok = await this.#caller.ready();
+    if (s !== this.#now || s.id !== id) return;
+    if (!ok) {
+      this.send(s.partner, s.role === "help" ? { kind: "sound-no", id, why: "speaker" } : { kind: "sound-end", id });
+      return this.#end(s, "瀏覽器不准發出聲音，請再按一次");
+    }
+    this.quiet();
+    s.phase = "on";
+    this.#allowed.add(s.partner);
+    if (s.role === "help") this.send(s.partner, { kind: "sound-yes", id, mode: ONE_WAY, band: this.#band });
+    this.#watch(s);
+    this.onChange();
+    if (s.early) this.receive(s.partner, s.name, s.early);
+    s.early = null;
+  }
+
+  /** app 請這台發聲、繼續或安靜 */
+  #sound(s, { id, limit }) {
+    if (typeof id !== "string" || !Number.isInteger(limit)) return;
+    this.#watch(s);
+    this.#caller.play(id, limit, this.#band).catch((e) => console.error(e));
   }
 
   // ---- 共用 ----
@@ -312,6 +437,7 @@ export class FindBySound {
     this.#now = null;
     clearTimeout(this.#timer);
     this.#steps.stop();
+    if (s.oneWay) this.#caller.stop();
     s.link?.close();
     s.audio?.close();
     if ($("sound").open) $("sound").close();

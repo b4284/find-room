@@ -79,6 +79,7 @@
 
   <ul id="people"></ul>
   <button id="sound-log" class="quiet" hidden>複製聲音紀錄（回報問題用）</button>
+  <button id="band" class="quiet" hidden></button>
   <button id="here">我在這裡（讓這支手機發光發聲）</button>
 
   <dialog id="beacon" aria-labelledby="beacon-title">
@@ -94,9 +95,9 @@
   <dialog id="sound" aria-labelledby="sound-title">
     <div>
       <h2 id="sound-title"></h2>
-      <p>同意後，兩支手機會輪流發出短音，用聲音走的時間算距離。按一次就好，之後照常使用。</p>
-      <p class="fine">錄音只在這支手機上分析，不會儲存或傳送。</p>
-      <button id="sound-yes" class="primary">同意，並允許麥克風</button>
+      <p id="sound-how"></p>
+      <p id="sound-privacy" class="fine">錄音只在這支手機上分析，不會儲存或傳送。</p>
+      <button id="sound-yes" class="primary"></button>
       <button id="sound-no">不要</button>
     </div>
   </dialog>

@@ -65,22 +65,25 @@ export function makeSignals(code) {
   return [signal(false, 1), signal(true, 1 + 2 * (COUNT - 1))];
 }
 
+/** 平常用的聲音：從幾赫茲到幾赫茲，頭尾各用幾秒漸強漸弱，避免爆音 */
+export const V1 = { low: LOW_HZ, high: HIGH_HZ, fade: 0.005 };
+
 /** 掃頻音第 t 秒的相位 */
-function phase(t, rising) {
-  const slope = (HIGH_HZ - LOW_HZ) / SWEEP_S;
-  return 2 * Math.PI * (rising ? LOW_HZ * t + (slope / 2) * t * t : HIGH_HZ * t - (slope / 2) * t * t);
+function phase(t, rising, { low, high } = V1) {
+  const slope = (high - low) / SWEEP_S;
+  return 2 * Math.PI * (rising ? low * t + (slope / 2) * t * t : high * t - (slope / 2) * t * t);
 }
 
 /** 要播放的聲音 */
-export function makeTrain(rate, signal) {
+export function makeTrain(rate, signal, band = V1) {
   const n = Math.round(SWEEP_S * rate);
-  const fade = 0.005 * rate; // 頭尾漸強漸弱，避免爆音
+  const fade = band.fade * rate;
   const out = new Float32Array(Math.ceil(TRAIN_S * rate));
   for (const { at, rising } of signal) {
     const start = Math.round(at * rate);
     for (let i = 0; i < n; i++) {
       const edge = Math.min(1, i / fade, (n - 1 - i) / fade);
-      out[start + i] = 0.95 * Math.sin((Math.PI / 2) * edge) ** 2 * Math.sin(phase(i / rate, rising));
+      out[start + i] = 0.95 * Math.sin((Math.PI / 2) * edge) ** 2 * Math.sin(phase(i / rate, rising, band));
     }
   }
   return out;

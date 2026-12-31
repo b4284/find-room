@@ -244,9 +244,14 @@ export class SoundLink {
   }
 
   /** 這一次先發聲和後發聲的信號，由房間金鑰和編號算出，每次都不同 */
-  async #signals(id) {
-    return makeSignals(await deriveCode(this.roomKey, `find-room sound|${id}`, CODE_BYTES));
+  #signals(id) {
+    return signalsFor(this.roomKey, id);
   }
+}
+
+/** 由房間金鑰和編號算出 [先發聲的, 後發聲的] 信號。兩邊算出來一樣，外人猜不到 */
+export async function signalsFor(roomKey, id) {
+  return makeSignals(await deriveCode(roomKey, `find-room sound|${id}`, CODE_BYTES));
 }
 
 /** 對方送來的內容格式不對時，當作沒量到 */

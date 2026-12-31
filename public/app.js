@@ -17,6 +17,9 @@ const SOUND_METERS = 15; // 聲音量得到的距離。GPS 算起來可能在這
 // 兩邊都是網頁時不用聲音：只有一支麥克風，方向不夠準。改成 true 就恢復成網頁之間也能用
 const SOUND_BETWEEN_WEB = false;
 const soundWith = (peer) => SOUND_BETWEEN_WEB || peer.app;
+// 對方是 app 時，網頁只發聲、不開麥克風，由 app 用兩支麥克風測方向。改成 false 就恢復成兩邊輪流發聲測距離
+const APP_LISTENS = true;
+const canSound = APP_LISTENS ? FindBySound.canCall : FindBySound.supported;
 const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
@@ -115,6 +118,7 @@ function startRoom(name, opening) {
   const beacon = new Beacon(() => sendState());
   beacon.prepare();
   const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop(), onChange: scheduleRender });
+  bySound.prepare();
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
   opening.then((opened) => {
@@ -176,6 +180,8 @@ function startRoom(name, opening) {
     const msg = sender && (await room.openMessage(data, from));
     if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
     sender.msgSeq = msg.seq;
+    // 已經走到附近，改用看的
+    if (msg.kind === "call") bySound.rest();
     // 用聲音找的時候不發光發聲，兩種聲音會互相干擾
     if (msg.kind === "sound-ask" && !soundWith(sender)) {
       sendMessage(from, { kind: "sound-no", id: String(msg.id), why: "web" });
@@ -233,7 +239,7 @@ function startRoom(name, opening) {
       name,
       away: document.visibilityState !== "visible",
       beacon: beacon.active,
-      soundOk: FindBySound.supported,
+      soundOk: canSound,
       pos: fix && { lat: fix.lat, lng: fix.lng, acc: fix.acc, age: Math.max(0, now - fix.at) },
     };
   }
@@ -313,7 +319,7 @@ function startRoom(name, opening) {
 
   $("by-sound").onclick = () => {
     const p = peers.get($("by-sound").dataset.id);
-    if (p) bySound.toggle(p.id, p.name);
+    if (p) bySound.toggle(p.id, p.name, APP_LISTENS && p.app);
   };
   $("sound-log").onclick = async () => {
     const lines = [`用聲音找 ${VERSION} ${navigator.userAgent}`, ...bySound.log.map((r) => JSON.stringify(r))];
@@ -326,6 +332,19 @@ function startRoom(name, opening) {
     $("sound-log").textContent = done;
     setTimeout(() => ($("sound-log").textContent = "複製聲音紀錄（回報問題用）"), 2000);
   };
+
+  // 實測比較用，一般人不會看到：在房間裡連點 5 下版本號才出現，重新整理就恢復
+  let taps = 0;
+  $("version").onclick = () => {
+    if (++taps >= 5) $("band").hidden = false;
+  };
+  const showBand = () => ($("band").textContent = `測試：發聲用 ${bySound.ultra ? "15–19" : "2–10"} kHz，按一下切換`);
+  $("band").onclick = () => {
+    if (!bySound.canUltra) return void ($("band").textContent = "這台裝置現在發不出 15–19 kHz（接著藍牙耳機時可能會這樣）");
+    bySound.ultra = !bySound.ultra;
+    showBand();
+  };
+  showBand();
 
   // ---- 畫面 ----
 
@@ -408,11 +427,12 @@ function startRoom(name, opening) {
     const button = $("by-sound");
     const on = Boolean(p) && bySound.seeking === p.id;
     const near = !p?.gps || p.gps.dist - p.gps.radius <= SOUND_METERS;
-    const usable = p?.online && !p.away && p.soundOk && soundWith(p) && connected && FindBySound.supported && near && !bySound.helping;
+    const usable = p?.online && !p.away && p.soundOk && soundWith(p) && connected && canSound && near && !bySound.helping;
     button.hidden = !on && !usable;
     if (p) button.dataset.id = p.id;
     button.setAttribute("aria-pressed", on);
-    button.textContent = on ? "關掉聲音" : "用聲音找（15 公尺內）";
+    const oneWay = APP_LISTENS && p?.app;
+    button.textContent = on ? "關掉聲音" : oneWay ? `發出聲音，讓${p.name}找到你` : "用聲音找（15 公尺內）";
     $("sound-status").hidden = !p?.sound;
     const text = p?.sound?.text ?? "";
     if ($("sound-status").textContent !== text) $("sound-status").textContent = text;
