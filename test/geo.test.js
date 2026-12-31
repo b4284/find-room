@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as g from "../public/geo.js";
+import { cleanName, cleanPos } from "../src/protocol.js";
+
+const near = (a, b, tol) => assert.ok(Math.abs(a - b) <= tol, `${a} 應接近 ${b}`);
+const taipei101 = { lat: 25.03396, lng: 121.56447 };
+const mainStation = { lat: 25.04776, lng: 121.51706 };
+const at = (lat, lng, acc, when) => ({ lat, lng, acc, at: when });
+const NOW = 1_000_000_000;
+const M = 1 / 111_195; // 1 公尺的緯度
+
+test("距離與方位", () => {
+  near(g.distance(taipei101, mainStation), 5017, 30);
+  near(g.bearing(taipei101, mainStation), 287.8, 1);
+  near(g.bearing({ lat: 25, lng: 121 }, { lat: 26, lng: 121 }), 0, 0.01);
+  near(g.bearing({ lat: 25, lng: 121 }, { lat: 25, lng: 121.01 }), 90, 0.01);
+});
+
+test("角度跨過正北", () => {
+  assert.equal(g.norm180(350), -10);
+  assert.equal(g.norm180(-350), 10);
+  assert.equal(g.norm360(-10), 350);
+});
+
+test("位置新且精準時給箭頭", () => {
+  const r = g.relate(at(25, 121, 5, NOW), at(25 + 100 * M, 121, 5, NOW - 2000), NOW);
+  assert.equal(r.mode, "arrow");
+  assert.equal(g.describeDistance(r), "約 100 公尺");
+  assert.equal(g.describeDirection(r, null), "北方");
+  assert.equal(g.describeDirection(r, 90), "左邊");
+});
+
+test("一分鐘沒更新就多出 80 公尺誤差，且不給精確箭頭", () => {
+  const r = g.relate(at(25, 121, 5, NOW), at(25 + 300 * M, 121, 5, NOW - 60_000), NOW);
+  near(r.radius, 90, 0.01);
+  assert.equal(r.mode, "sector");
+  assert.equal(g.describeDistance(r), "210–390 公尺");
+});
+
+test("誤差大過距離時不說方向", () => {
+  const r = g.relate(at(25, 121, 10, NOW), at(25 + 8 * M, 121, 10, NOW), NOW);
+  assert.equal(r.mode, "near");
+  assert.equal(g.describeDirection(r, 0), "就在附近");
+});
+
+test("定位很差（誤差幾百公尺）時，不給箭頭也不說就在附近", () => {
+  const me = at(25, 121, 8, NOW);
+  const near = g.relate(me, at(25 + 50 * M, 121, 400, NOW), NOW);
+  assert.equal(near.mode, "near");
+  assert.equal(g.describeDirection(near, 0), "方向不確定");
+  assert.equal(g.describeDistance(near), "460 公尺內");
+  const mid = g.relate(me, at(25 + 900 * M, 121, 400, NOW), NOW);
+  assert.equal(mid.mode, "sector");
+  assert.equal(g.describeDistance(mid), "490 公尺–1.3 公里");
+  // 離得夠遠，幾百公尺的誤差就不影響方向
+  assert.equal(g.relate(me, at(25 + 5000 * M, 121, 400, NOW), NOW).mode, "arrow");
+});
+
+test("自己的位置舊了，同樣不給精確箭頭", () => {
+  const r = g.relate(at(25, 121, 5, NOW - 20_000), at(25 + 900 * M, 121, 5, NOW), NOW);
+  assert.equal(r.mode, "sector");
+});
+
+test("指南針：平放、傾斜、直立都一致", () => {
+  for (const heading of [0, 45, 90, 200, 359]) {
+    for (const beta of [0, 40, 80, 90]) {
+      near(g.norm180(g.headingFromOrientation(360 - heading, beta, 0) - heading), 0, 1e-6);
+    }
+  }
+});
+
+test("精準定位後忽略緊接的粗略定位", () => {
+  const good = at(25, 121, 5, NOW);
+  assert.equal(g.acceptFix(null, good), true);
+  assert.equal(g.acceptFix(good, at(25, 121, 1500, NOW + 1000)), false);
+  assert.equal(g.acceptFix(good, at(25, 121, 1500, NOW + 11_000)), true);
+  assert.equal(g.acceptFix(good, at(25, 121, 12, NOW + 1000)), true);
+  assert.equal(g.acceptFix(good, at(25, 121, 5, NOW - 1)), false);
+});
+
+test("雷達範圍", () => {
+  assert.deepEqual([0, 21, 130, 501, 7000].map(g.niceRange), [20, 50, 200, 1000, 10000]);
+});
+
+test("伺服器擋掉不合理的位置", () => {
+  assert.equal(cleanPos({ lat: 91, lng: 0, acc: 1, age: 0 }, NOW), null);
+  assert.equal(cleanPos({ lat: "25", lng: 0, acc: 1, age: 0 }, NOW), null);
+  assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: 3000 }, NOW).at, NOW - 3000);
+  assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: -5 }, NOW).at, NOW);
+  assert.equal(cleanName("  小\u0000明 "), "小明");
+  assert.equal(cleanName(undefined), "訪客");
+});

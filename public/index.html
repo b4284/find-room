@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f5f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101512" media="(prefers-color-scheme: dark)">
+<title>找到彼此</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+
+<main id="home" class="card" hidden>
+  <h1>找到彼此</h1>
+  <p>進入同一個房間的人，可以看到彼此的方位和距離。</p>
+  <button id="create" class="primary">建立新房間</button>
+  <form id="code-form">
+    <label for="code">或輸入房間代碼</label>
+    <div class="row">
+      <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD-2345" maxlength="12">
+      <button>前往</button>
+    </div>
+    <p id="code-error" class="error" role="alert" hidden>代碼是 8 個英文字母和數字，請再確認一次。</p>
+  </form>
+</main>
+
+<main id="join" class="card" hidden>
+  <h1>房間 <span class="room-code"></span></h1>
+  <form id="join-form">
+    <label for="name">你的名字</label>
+    <input id="name" autocomplete="nickname" maxlength="16" placeholder="讓大家認得你" required>
+    <button class="primary">進入房間並分享位置</button>
+  </form>
+  <p class="fine">接下來手機會詢問定位權限，iPhone 還會詢問動作與方向，請都按「允許」。位置只傳給同房間的人，不寫入資料庫。</p>
+</main>
+
+<main id="room" hidden>
+  <header>
+    <div>
+      <span class="room-code"></span>
+      <span id="count"></span>
+    </div>
+    <button id="share">邀請</button>
+    <button id="leave" class="quiet">離開</button>
+  </header>
+
+  <div id="notices" role="status"></div>
+
+  <section id="target" aria-live="off">
+    <p id="target-name"></p>
+    <p id="target-distance"></p>
+    <p id="target-detail"></p>
+    <button id="call" hidden></button>
+  </section>
+
+  <svg id="radar" viewBox="0 0 360 360" role="img" aria-label="其他人的方位圖">
+    <defs><clipPath id="disc"><circle cx="180" cy="180" r="150"/></clipPath></defs>
+    <circle class="ground" cx="180" cy="180" r="150"/>
+    <circle class="ring" cx="180" cy="180" r="75"/>
+    <text id="range-half" class="scale" x="180" y="252"></text>
+    <text id="range-full" class="scale" x="180" y="325"></text>
+    <g id="blurs" clip-path="url(#disc)"></g>
+    <g id="pointers"></g>
+    <text id="north" class="north" dominant-baseline="central">北</text>
+    <path class="me" d="M180 167 L190 191 L180 185 L170 191 Z"/>
+    <g id="dots"></g>
+  </svg>
+
+  <ul id="people"></ul>
+  <button id="here">我在這裡（讓這支手機發光發聲）</button>
+
+  <dialog id="beacon" aria-labelledby="beacon-title">
+    <div>
+      <h2 id="beacon-title"></h2>
+      <p>把手機舉高，讓對方看到。聽不到聲音時，請調高音量並關閉靜音。</p>
+      <button id="beacon-led">一起開背面的燈</button>
+      <p id="beacon-note" class="fine" role="status"></p>
+      <button id="beacon-stop" class="primary">停止</button>
+    </div>
+  </dialog>
+
+  <dialog id="invite" aria-labelledby="invite-title">
+    <div>
+      <h2 id="invite-title">掃描加入房間 <span class="room-code"></span></h2>
+      <svg id="qr" role="img" aria-label="加入房間的 QR code" shape-rendering="crispEdges">
+        <rect width="100%" height="100%" fill="#fff"/><path id="qr-path" fill="#000"/>
+      </svg>
+      <p id="invite-note" class="fine">用手機相機掃描。有這個連結的人都能進房間。</p>
+      <button id="send" class="primary">傳送連結</button>
+      <button id="copy">複製連結</button>
+      <button id="invite-close" class="quiet">關閉</button>
+    </div>
+  </dialog>
+</main>
+
+<noscript>這個網頁需要開啟 JavaScript。</noscript>
+</body>
+</html>

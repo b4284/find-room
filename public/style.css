@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f3f5f1; --panel: #fff; --ink: #12201a; --muted: #56645c; --line: #ccd5cd;
+  --accent: #0b6b4f; --on-accent: #fff; --warn-bg: #fff0cc; --warn-ink: #553c00; --stale: #7c8781;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #101512; --panel: #1a211d; --ink: #edf3ee; --muted: #a3b1a8; --line: #36423b;
+    --accent: #5fd3a8; --on-accent: #06231a; --warn-bg: #3d3010; --warn-ink: #ffe2a0; --stale: #8b978f;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 17px/1.5 system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+}
+main { max-width: 480px; margin: 0 auto; padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)); }
+h1 { font-size: 28px; line-height: 1.25; margin: 0; }
+p { margin: 0; }
+button, input { font: inherit; color: inherit; min-height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); padding: 0 16px; }
+button { cursor: pointer; font-weight: 600; touch-action: manipulation; }
+button.primary { width: 100%; min-height: 56px; background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button.quiet { background: none; border-color: transparent; color: var(--muted); padding: 0 8px; }
+input { width: 100%; min-width: 0; }
+label { display: block; font-weight: 600; margin-bottom: 6px; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.room-code { font-variant-numeric: tabular-nums; letter-spacing: .04em; font-weight: 700; white-space: nowrap; }
+.error { color: #b3261e; margin-top: 8px; }
+@media (prefers-color-scheme: dark) { .error { color: #ffb4ab; } }
+.fine { color: var(--muted); font-size: 15px; }
+
+.card { display: grid; gap: 20px; padding-top: 12vh; }
+.card form { display: grid; gap: 8px; }
+#join-form { gap: 16px; }
+#join-form label { margin-bottom: -8px; }
+.row { display: flex; gap: 8px; }
+.row button { flex: none; }
+
+header { display: flex; align-items: center; gap: 8px; }
+header > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; align-items: baseline; }
+#count { color: var(--muted); font-size: 15px; }
+
+#notices:not(:empty) { display: grid; gap: 8px; margin-top: 12px; }
+.notice { display: flex; align-items: center; gap: 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 14px; font-size: 15px; }
+.notice span { flex: 1; }
+.notice button { min-height: 44px; background: none; border-color: currentColor; white-space: nowrap; }
+
+#target { text-align: center; margin-top: 16px; min-height: 112px; }
+#target-name { font-weight: 600; overflow-wrap: anywhere; }
+#target-distance { font-size: 38px; line-height: 1.2; font-weight: 750; font-variant-numeric: tabular-nums; }
+#target-detail { color: var(--muted); font-variant-numeric: tabular-nums; }
+#target.stale #target-distance { color: var(--stale); }
+
+#radar { display: block; width: 100%; max-width: 380px; margin: 0 auto; user-select: none; -webkit-user-select: none; }
+.ground { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.ring { fill: none; stroke: var(--line); stroke-dasharray: 3 5; }
+.scale { fill: var(--muted); font-size: 12px; text-anchor: middle; paint-order: stroke; stroke: var(--panel); stroke-width: 4px; }
+.north { fill: var(--muted); font-size: 15px; font-weight: 700; text-anchor: middle; }
+.me { fill: var(--ink); }
+.blur { fill: var(--c); fill-opacity: .16; stroke: var(--c); stroke-opacity: .5; }
+.pointer { fill: none; stroke: var(--c); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.wedge { fill: var(--c); fill-opacity: .22; stroke: none; }
+.dot { cursor: pointer; }
+.dot circle { fill: var(--c); stroke: var(--panel); stroke-width: 2.5; }
+.dot text { fill: #fff; font-size: 15px; font-weight: 700; text-anchor: middle; dominant-baseline: central; pointer-events: none; }
+.dot:is(.stale, .vague) circle { fill: var(--panel); stroke: var(--c); stroke-dasharray: 4 3; }
+.dot:is(.stale, .vague) text { fill: var(--c); }
+.stale { --c: var(--stale) !important; }
+
+#people { list-style: none; margin: 12px 0 0; padding: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+#people button { width: 100%; min-height: 64px; display: flex; align-items: center; gap: 12px; padding: 8px 14px; text-align: left; font-weight: 400; }
+#people button[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.avatar { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: var(--c); color: #fff; font-weight: 700; }
+.avatar.stale { background: none; color: var(--c); border: 2px dashed var(--c); }
+.who { flex: 1; min-width: 0; }
+.who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.who small { color: var(--muted); font-size: 14px; }
+.where { flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+.where b { display: block; }
+.where small { color: var(--muted); font-size: 14px; }
+.where.stale b { color: var(--stale); }
+
+dialog { width: min(360px, calc(100vw - 32px)); padding: 0; border: 0; border-radius: 16px; background: var(--panel); color: var(--ink); }
+dialog::backdrop { background: rgb(0 0 0 / .55); }
+dialog > div { display: grid; gap: 12px; padding: 20px; text-align: center; }
+dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
+#qr { display: block; width: 100%; max-width: 280px; margin: 0 auto; border-radius: 8px; }
+
+#call { margin-top: 10px; }
+#here { width: 100%; min-height: 56px; margin-top: 16px; }
+
+#beacon { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; background: #000; }
+#beacon.lit { background: #ffe83d; }
+#beacon[open] { display: grid; place-items: end center; }
+#beacon > div { width: min(420px, calc(100vw - 32px)); margin-bottom: max(24px, env(safe-area-inset-bottom)); border-radius: 16px; background: var(--panel); }
+#beacon h2 { font-size: 26px; overflow-wrap: anywhere; }
+/* 要求減少動態效果的人：持續亮著，不閃 */
+@media (prefers-reduced-motion: reduce) { #beacon { background: #ffe83d; } }
