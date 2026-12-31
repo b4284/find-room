@@ -6,6 +6,7 @@ import { cleanState, newRoomCode, ROOM_CODE } from "./protocol.js";
 import { drawRadar } from "./radar.js";
 import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, Locator, ScreenAwake } from "./sensors.js";
+import { VERSION } from "./version.js";
 
 const SEND_EVERY_MS = 2000;
 const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太快
@@ -21,6 +22,8 @@ const code = location.pathname.match(/^\/r\/([^/]+)\/?$/)?.[1]?.toLowerCase();
 const roomKey = location.hash.slice(1);
 // 同一頁貼上另一個房間的連結時，瀏覽器只會換掉 #，要自己重新載入
 addEventListener("hashchange", () => location.reload());
+
+$("version").textContent = `版本 ${VERSION}`;
 
 if (!globalThis.crypto?.subtle) showProblem("需要 HTTPS", "這個網址不是 HTTPS，瀏覽器不會提供定位，也無法加密。請改用 https:// 開頭的網址。");
 else if (code === undefined) startHome();
