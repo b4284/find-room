@@ -62,7 +62,7 @@ export function addSound(gps, sound, heading) {
   const base = { dist, fresh: true, sound: true };
   if (sound.angle !== null) {
     const spread = sound.error;
-    return { ...base, mode: "arrow", spread, radius: Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360((heading ?? 0) + sound.angle), relative: heading === null };
+    return { ...base, mode: sound.rough ? "sector" : "arrow", spread, radius: sound.rough ? 0.3 : Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360((heading ?? 0) + sound.angle), relative: heading === null };
   }
   if (gps && gps.mode !== "near" && gps.fresh) return { ...gps, ...base, mode: gps.mode, radius: 0.5 };
   return { ...base, mode: "ring", spread: 180, radius: 0, bearing: 0 };
@@ -106,7 +106,7 @@ export function formatMeters(m) {
 
 export function describeDistance(r) {
   if (r.mode === "near") return `${formatMeters(r.dist + r.radius)}內`;
-  if (r.mode === "arrow" || r.mode === "ring") return `約 ${formatMeters(r.dist)}`;
+  if (r.mode === "arrow" || r.mode === "ring" || r.sound) return `約 ${formatMeters(r.dist)}`;
   const from = formatMeters(r.dist - r.radius);
   const to = formatMeters(r.dist + r.radius);
   if (from === to) return `約 ${to}`;

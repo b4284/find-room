@@ -72,6 +72,28 @@ test("亂走幾步之後跟著箭頭，走得到對方那裡", () => {
   }
 });
 
+test("還不夠準時，先說大概在哪一邊", () => {
+  let rough = 0;
+  let wrong = 0;
+  for (const seed of [1, 2, 3, 4, 5, 6]) {
+    const rnd = random(seed * 31);
+    const tracker = new Tracker();
+    const toward = 360 * rnd();
+    for (let i = 0; i < 40; i++) {
+      const turn = 25 * i;
+      const meters = Math.hypot(5 * Math.sin(rad(toward)) - 0.4 * Math.sin(rad(turn)), 5 * Math.cos(rad(toward)) - 0.4 * Math.cos(rad(turn)));
+      tracker.add({ turn, meters: meters + 0.04 * gaussian(rnd), blocked: false, at: i * 670 });
+      const guess = tracker.estimate(i * 670);
+      assert.ok(!(guess?.sure && guess.rough));
+      if (!guess?.rough) continue;
+      rough++;
+      if (Math.abs(norm180(guess.turn - toward)) > 90) wrong++;
+    }
+  }
+  assert.ok(rough > 5, `只有 ${rough} 次`);
+  assert.ok(wrong <= rough * 0.1, `${rough} 次裡有 ${wrong} 次指錯邊`);
+});
+
 test("站著不動時沒有線索，不給方向", () => {
   for (const seed of [1, 2, 3]) assert.equal(wander(seed, 40, () => ({})).errors.length, 0);
 });

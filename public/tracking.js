@@ -13,6 +13,7 @@ const KEEP = 36; // 最多用最近幾次
 const KEEP_MS = 90_000;
 const MIN_POINTS = 5;
 export const MAX_ERROR = 30; // 誤差範圍在這個角度內，才開始給方向
+const ROUGH_ERROR = 80; // 還不到箭頭的程度，但在這個角度內，可以先說大概在哪一邊
 const KEEP_ERROR = 40; // 給了之後，超過這個角度才收回，免得箭頭閃爍
 const SAME = 40; // 連續兩次的方向相差幾度以內算一致
 const SURE = 0.9; // 誤差範圍要涵蓋的機會
@@ -60,6 +61,7 @@ export class Tracker {
   #path = []; // 每一步之後在哪裡：{ at, x, y, steps }
   #sure = false;
   #last = null; // 上一次算出的方向
+  #good = false; // 上一次夠不夠準
 
   /** 走了一步。turn：手機的朝向，當作走的方向。at：什麼時候，毫秒 */
   step(turn, at) {
@@ -92,7 +94,7 @@ export class Tracker {
 
   /**
    * 對方現在在哪裡：{ turn: 方向, error: 左右各可能差幾度, sure: 方向能不能用, meters: 離身體多遠 }。
-   * 方向和手機朝向用同一個起點。資料太少時是 null。
+   * 還不能用時，rough 表示大概在那一邊。方向和手機朝向用同一個起點。資料太少時是 null。
    */
   estimate(now) {
     this.#points = this.#points.filter((p) => now - p.at < KEEP_MS);
@@ -105,16 +107,20 @@ export class Tracker {
     if (this.#points.length < MIN_POINTS) {
       this.#sure = false;
       this.#last = null;
-      return guess && { ...guess, sure: false };
+      this.#good = false;
+      return guess && { ...guess, sure: false, rough: false };
     }
     // 手機離身體最多一個手臂，推算的距離和剛量到的差太多，就是算錯了
     const clear = this.#points.findLast((p) => !p.blocked);
     const near = !clear || Math.abs(guess.meters - clear.meters) < REACH.at(-1) + FIT_WITHIN;
-    const good = near && guess.error <= (this.#sure ? KEEP_ERROR : MAX_ERROR);
+    const some = near && guess.error <= ROUGH_ERROR;
+    const good = some && guess.error <= (this.#sure ? KEEP_ERROR : MAX_ERROR);
     // 連續兩次都指向差不多的方向才算數，走動時碰巧湊出來的不會連續
-    this.#sure = good && this.#last !== null && Math.abs(norm180(guess.turn - this.#last)) < SAME;
-    this.#last = good ? guess.turn : null;
-    return { ...guess, sure: this.#sure };
+    const steady = this.#last !== null && Math.abs(norm180(guess.turn - this.#last)) < SAME;
+    this.#sure = good && steady && this.#good;
+    this.#good = good;
+    this.#last = some ? guess.turn : null;
+    return { ...guess, sure: this.#sure, rough: some && steady && !this.#sure };
   }
 
   /** 由這些量測算出最可能的方向。fit：幾成的量測符合 */
