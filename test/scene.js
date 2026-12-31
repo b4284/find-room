@@ -49,16 +49,16 @@ function backdrop(kind, random) {
 /**
  * o：{ seed, kind, w, h, fps, pan（每秒幾度）, shake（幾度）, view（長邊看到幾度）, noise,
  *      target: { yaw, pitch, meters, light: "screen" | "led", glow } 或 null, others, auto（自動曝光）, gyro }
- * 逐張回傳 { t, gray, tilt, truth }，truth 是目標在畫面上的位置
+ * 逐張回傳 { t, gray, tilt, phase, truth }。phase 是發光的節奏走到哪（還沒算螢幕慢多少），truth 是目標在畫面上的位置
  */
 export function* film(o) {
-  const { seed = 1, kind = "day", w = 320, h = 240, fps = 15, pan = 0, shake = 0.6, view = 67, noise = 2.5, seconds = 8, others = true, auto = true } = o;
+  const { seed = 1, kind = "day", w = 320, h = 240, fps = 15, pan = 0, shake = 0.6, view = 67, noise = 2.5, seconds = 8, others = true, auto = true, lag = 80 } = o;
   const random = dice(seed);
   const back = backdrop(kind, random);
   const f = Math.max(w, h) / 2 / Math.tan(rad(view) / 2);
   const waves = [0, 1, 2].map((axis) => [0.23, 0.6, 1.1, 2.3].map((hz, i) => ({ hz: hz * random.between(0.8, 1.2), at: random() * TAU, size: (shake * [1, 0.6, 0.35, 0.12][i]) / (axis === 2 ? 2 : 1) })));
   const sway = (axis, t) => rad(waves[axis].reduce((a, s) => a + s.size * Math.sin(TAU * s.hz * t + s.at), 0));
-  const start = random() * 3750;
+  const start = random() * 3000 + 200;
   const people = others && o.people !== false ? Array.from({ length: 6 }, () => ({ yaw: random.between(-40, 40), speed: random.between(-12, 12), wide: random.between(1.5, 5), tall: random.between(8, 22), v: random.between(5, kind === "day" ? 220 : 40) })) : [];
   const blinkers = others && o.blinkers !== false
     ? [1.5, 1, 2, 4].map((hz) => ({ yaw: random.between(-35, 35), pitch: random.between(-8, 12), flux: random.between(200, 1500), on: (t) => (t * hz) % 1 < 0.5 }))
@@ -122,7 +122,7 @@ export function* film(o) {
     let truth = null;
     if (o.target) {
       const { yaw, pitch = 0, meters, light = "screen", glow } = o.target;
-      const lit = o.pattern ? o.pattern(clock) : litAt(clock + start);
+      const lit = litAt(clock + start - lag);
       const [wide, tall] = light === "screen" ? [(0.07 / meters) * f, (0.15 / meters) * f] : [0, 0];
       const flux = light === "screen" ? glow * wide * tall : glow / meters ** 2;
       truth = spot(rad(yaw), rad(pitch), lit ? flux : 0, wide, tall);
@@ -136,7 +136,7 @@ export function* film(o) {
     const gray = new Uint8Array(w * h);
     const skip = Math.floor(random() * grain.length);
     for (let i = 0; i < gray.length; i++) gray[i] = Math.max(0, Math.min(255, img[i] * gain + grain[(skip + i) % grain.length]));
-    yield { t: clock, gray, tilt, truth };
+    yield { t: clock, gray, tilt, phase: start, truth };
   }
 }
 

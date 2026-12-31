@@ -1,11 +1,18 @@
 // 「用鏡頭找」：開後鏡頭，圈出照著節奏閃的手機。影像只在這支手機上分析。
+import { PERIOD_MS } from "./flash-code.js";
 import { cameraTilt } from "./spotter.js";
+import { VERSION } from "./version.js";
 
 const $ = (id) => document.getElementById(id);
 const LONG_SIDE = 320; // 分析用的畫面，長邊幾格
 const FRAME_MS = 60; // 每秒最多分析約 15 張
 const LOST_MS = 3000; // 該看到卻這麼久沒看到，就說看不到了
 const TIRED_MS = 40_000;
+// 對方亮起來到鏡頭拍到，中間的延遲：螢幕約幾十毫秒，背面的燈更久
+const LAG_MS = 100;
+const LAG_SLACK_MS = 120;
+const WORST_TRIP_MS = 700; // 來回比這久的對時不準，不用
+const PATIENT_MS = 3000; // 對過時卻這麼久沒找到，可能延遲比預期大，慢慢放寬
 
 export class FindByCamera {
   static supported = Boolean(navigator.mediaDevices?.getUserMedia && globalThis.Worker);
@@ -13,6 +20,7 @@ export class FindByCamera {
   id = null; // 正在找誰
   #name = "";
   #again;
+  #tick;
   #closed;
   #stream = null;
   #worker = null;
@@ -26,13 +34,18 @@ export class FindByCamera {
   #fastAt = -Infinity;
   #peer = { flashing: false, waiting: true, reachable: true };
   #seen = null; // 最近一次分析結果
+  #sync = null; // 對時：{ origin 對方的節奏從我的什麼時間開始, trip 來回幾毫秒 }
+  #tickedAt = 0;
+  #log = [];
 
-  /** again()：再請對方發光。closed(id)：關掉鏡頭時通知 */
-  constructor({ again, closed }) {
+  /** again()：再請對方發光。tick(t)：問對方節奏走到哪，回答交給 tock()。closed(id)：關掉鏡頭時通知 */
+  constructor({ again, tick, closed }) {
     this.#again = again;
+    this.#tick = tick;
     this.#closed = closed;
     $("camera-close").onclick = () => this.close();
     $("camera-again").onclick = () => this.#again();
+    $("camera-log").onclick = () => this.#copyLog();
     // Android 返回鍵或 Esc
     $("camera").addEventListener("close", () => {
       if (!$("camera").open) this.close();
@@ -48,6 +61,8 @@ export class FindByCamera {
     this.#seen = null;
     this.#busy = 0;
     this.#tilts = [];
+    this.#sync = null;
+    this.#log = [];
     this.#peer = { flashing: false, waiting: true, reachable: true };
     $("camera-title").textContent = `用鏡頭找${name}`;
     $("camera").showModal();
@@ -61,6 +76,7 @@ export class FindByCamera {
       // 鏡頭剛打開時亮度還在調整，跟不上不代表轉太快
       if (data.tooFast && performance.now() - this.#searchingFrom > 2000) this.#fastAt = performance.now();
       this.#seen = data;
+      if (data.searched || data.tooFast) this.#note(data);
       this.#draw();
     };
     mine.onerror = () => this.#fail("這個瀏覽器不能分析畫面，請更新瀏覽器。");
@@ -104,8 +120,66 @@ export class FindByCamera {
   /** peer：{ flashing 正在發光, steady 螢幕不會閃, waiting 等對方回應, reachable 連得到, others 還有別人在發光 } */
   update(peer) {
     if (peer.flashing && !this.#peer.flashing) this.#searchingFrom = performance.now();
+    if (!peer.flashing) this.#sync = null; // 下次會從頭開始閃
     this.#peer = peer;
     this.#draw();
+  }
+
+  /**
+   * 對方回答節奏走到哪了。回答在路上花的時間不知道，當作去和回各一半，最多差來回的一半。
+   * 來回越快越準，所以只留最快的一次。
+   */
+  tock({ t, passed }) {
+    const now = performance.now();
+    const trip = now - t;
+    if (!Number.isFinite(passed) || !(trip >= 0) || trip > WORST_TRIP_MS) return;
+    const origin = t + trip / 2 - passed;
+    const old = this.#sync;
+    // 差太多代表對方重新開始閃了
+    const restarted = old && Math.abs(origin - old.origin) > (trip + old.trip) / 2 + 50;
+    if (!old || restarted || trip < old.trip) this.#sync = { origin, trip };
+  }
+
+  /** 還沒對好時每秒問幾次，好了就久久問一次，看對方有沒有重新開始 */
+  #askTime(now) {
+    if (!this.#peer.flashing || now - this.#tickedAt < (this.#sync?.trip < 250 ? 3000 : 400)) return;
+    this.#tickedAt = now;
+    this.#tick(now);
+  }
+
+  /** 節奏應該走到哪，給 Spotter.search() 用。還沒對時就是 null */
+  #expect(now) {
+    if (!this.#sync) return null;
+    const { origin, trip } = this.#sync;
+    const late = this.#seen?.state === "found" ? 0 : Math.max(0, now - this.#searchingFrom - PATIENT_MS);
+    const slack = LAG_SLACK_MS + trip / 2 + 0.15 * late;
+    if (slack >= PERIOD_MS / 2) return null;
+    return { phase: (((-origin - LAG_MS) % PERIOD_MS) + PERIOD_MS) % PERIOD_MS, slack };
+  }
+
+  /** 回報問題用的紀錄。只有數字，沒有影像和名字 */
+  #note({ t, tooFast, state, x, y, inside, searched }) {
+    const short = (v) => (v === undefined ? undefined : Math.round(v * 100) / 100);
+    const lag = searched?.phase === undefined || !this.#sync ? undefined : Math.round((((-searched.phase - this.#sync.origin) % PERIOD_MS) + PERIOD_MS) % PERIOD_MS);
+    this.#log.push({
+      t: Math.round(t - this.#searchingFrom), tooFast: tooFast || undefined, state, inside, x: short(x), y: short(y),
+      match: short(searched?.match), swing: short(searched?.swing), lag, cost: searched?.cost,
+      trip: this.#sync ? Math.round(this.#sync.trip) : null, gyro: this.#tilts.length > 0, flashing: this.#peer.flashing,
+    });
+    if (this.#log.length > 600) this.#log.shift();
+  }
+
+  async #copyLog() {
+    const video = $("camera-video");
+    const head = `用鏡頭找 ${VERSION} ${navigator.userAgent} ${video.videoWidth}x${video.videoHeight}`;
+    let done = "已複製";
+    try {
+      await navigator.clipboard.writeText([head, ...this.#log.map((r) => JSON.stringify(r))].join("\n"));
+    } catch {
+      done = "瀏覽器不允許複製";
+    }
+    $("camera-log").textContent = done;
+    setTimeout(() => ($("camera-log").textContent = "複製鏡頭紀錄（回報問題用）"), 2000);
   }
 
   #stop() {
@@ -133,6 +207,7 @@ export class FindByCamera {
       if (mine !== this.#worker || !this.#stream) return;
       // 拍下的時間最準；有些瀏覽器不提供，就用收到的時間
       const shot = info?.captureTime;
+      this.#askTime(performance.now());
       this.#analyse(video, shot && Math.abs(now - shot) < 1000 ? shot : now);
       this.#next(mine);
     };
@@ -168,7 +243,7 @@ export class FindByCamera {
     const gray = new Uint8Array(w * h);
     for (let i = 0, j = 0; i < gray.length; i++, j += 4) gray[i] = (77 * data[j] + 150 * data[j + 1] + 29 * data[j + 2]) >> 8;
     this.#busy++;
-    this.#worker.postMessage({ w, h, gray, t, tilt: this.#tiltAt(t) }, [gray.buffer]);
+    this.#worker.postMessage({ w, h, gray, t, tilt: this.#tiltAt(t), expect: this.#expect(t) }, [gray.buffer]);
   }
 
   /** 沒有陀螺儀（或太舊）時是 null，只靠畫面 */
@@ -184,12 +259,13 @@ export class FindByCamera {
     const found = seen?.state === "found";
     const mark = $("camera-mark");
     const arrow = $("camera-arrow");
-    mark.hidden = !(found && seen.inside);
+    const maybe = seen?.state === "maybe";
+    mark.hidden = !((found || maybe) && seen.inside);
     arrow.toggleAttribute("hidden", !(found && !seen.inside));
     if (!mark.hidden) {
       mark.style.left = `${100 * seen.x}%`;
       mark.style.top = `${100 * seen.y}%`;
-      mark.className = seen.unseen > LOST_MS ? "faint" : "";
+      mark.className = maybe ? "maybe" : seen.unseen > LOST_MS ? "faint" : "";
     } else if (found) arrow.style.transform = `rotate(${seen.angle.toFixed(0)}deg)`;
 
     const text = this.#text(seen);
@@ -209,12 +285,12 @@ export class FindByCamera {
     if (seen?.state === "found") {
       if (!seen.inside) return seen.angle < 45 || seen.angle > 315 ? "在上面，鏡頭往上抬" : seen.angle < 135 ? "在右邊，往右轉" : seen.angle < 225 ? "在下面，鏡頭往下" : "在左邊，往左轉";
       if (seen.unseen > LOST_MS) return "剛才在這裡，現在看不到閃光。可能被擋住了。";
-      return others ? "圈起來的地方在閃。有別人也在發光，可能不是同一個人。" : `找到了，${name}在圈起來的地方`;
+      return others && !this.#sync ? "圈起來的地方在閃。有別人也在發光，可能不是同一個人。" : `找到了，${name}在圈起來的地方`;
     }
     if (now - this.#fastAt < 2000) return "轉太快了，慢一點";
-    if (seen?.state === "maybe") return "好像看到了，先拿穩不要動";
+    if (seen?.state === "maybe") return "可能是這裡，再對著一下";
     if (steady) return `${name}的手機設定了減少動態效果，螢幕不會閃。請對方按「一起開背面的燈」，把背面朝向你。`;
     if (now - this.#searchingFrom > TIRED_MS) return "還沒看到。可能被擋住、太遠或陽光太強。試著走近，或請對方開背面的燈朝向你。";
-    return "把鏡頭朝一個方向拿穩約 4 秒，再慢慢轉到下一個方向";
+    return "慢慢掃過四周，不用停。每個地方在畫面裡留兩秒就夠";
   }
 }

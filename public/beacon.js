@@ -86,6 +86,7 @@ export class Beacon {
   #audio = null;
   #timer = null;
   #until = 0;
+  #began = 0;
 
   /** onChange(active)：開始或停止時通知 */
   constructor(onChange) {
@@ -106,6 +107,11 @@ export class Beacon {
     this.#audio.resume().catch(() => {});
   }
 
+  /** 節奏已經走了幾毫秒 */
+  get passed() {
+    return performance.now() - this.#began;
+  }
+
   start(title, by) {
     $("beacon-title").textContent = title;
     this.#until = Date.now() + STOP_AFTER_MS; // 已經在發光時，再叫一次就會延長
@@ -116,12 +122,12 @@ export class Beacon {
     $("beacon-led").hidden = false;
     $("beacon").showModal();
 
-    const began = performance.now();
+    this.#began = performance.now();
     let lit = false;
     const beat = () => {
       if (Date.now() > this.#until) return this.stop();
       // 每次都對準開始的時間，計時器慢了也不會越差越多
-      const passed = performance.now() - began;
+      const passed = this.passed;
       this.#timer = setTimeout(beat, CHIP_MS - (passed % CHIP_MS) + 1);
       if (litAt(passed) === lit) return;
       lit = !lit;

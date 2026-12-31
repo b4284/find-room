@@ -115,7 +115,11 @@ function startRoom(name, opening) {
     sendState();
   });
   beacon.prepare();
-  const camera = new FindByCamera({ again: () => callPeer(camera.id), closed: cameraClosed });
+  const camera = new FindByCamera({
+    again: () => callPeer(camera.id),
+    tick: (t) => sendMessage(camera.id, { kind: "tick", t }),
+    closed: cameraClosed,
+  });
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
   opening.then((opened) => {
@@ -176,7 +180,12 @@ function startRoom(name, opening) {
     const msg = sender && (await room.openMessage(data, from));
     if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
     sender.msgSeq = msg.seq;
-    if (msg.kind === "hush") {
+    if (msg.kind === "tick") {
+      // 對方的鏡頭要知道節奏走到哪。原樣送回 t，對方就能算出來回花了多久
+      if (beacon.active && Number.isFinite(msg.t)) sendMessage(from, { kind: "tock", t: msg.t, passed: beacon.passed });
+    } else if (msg.kind === "tock") {
+      if (from === camera.id) camera.tock(msg);
+    } else if (msg.kind === "hush") {
       if (beacon.active === "called") beacon.stop();
     } else if (msg.kind === "call") {
       // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
@@ -247,9 +256,9 @@ function startRoom(name, opening) {
     outbox = outbox.then(job).catch((e) => console.error(e));
   }
 
-  function sendMessage(to, kind) {
+  function sendMessage(to, body) {
     if (!connected) return false;
-    const sealing = room.sealMessage({ kind }, to);
+    const sealing = room.sealMessage(body, to);
     outOrder(async () => connection.send({ t: "send", to, data: await sealing }));
     return true;
   }
@@ -304,7 +313,7 @@ function startRoom(name, opening) {
   $("here").onclick = () => beacon.start(`${name}在這裡`, "self");
   $("call").onclick = () => {
     const { id } = $("call").dataset;
-    if (peers.get(id)?.beacon === "called") return sendMessage(id, "hush");
+    if (peers.get(id)?.beacon === "called") return sendMessage(id, { kind: "hush" });
     callPeer(id);
   };
   $("by-camera").onclick = () => {
@@ -316,13 +325,13 @@ function startRoom(name, opening) {
   };
 
   function callPeer(id) {
-    if (sendMessage(id, "call")) call = { id, at: Date.now(), answered: Boolean(peers.get(id)?.beacon) };
+    if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: Boolean(peers.get(id)?.beacon) };
     scheduleRender();
   }
 
   /** 不找了，就讓對方的手機也停下來。對方自己開的不要動 */
   function cameraClosed(id) {
-    if (peers.get(id)?.beacon === "called") sendMessage(id, "hush");
+    if (peers.get(id)?.beacon === "called") sendMessage(id, { kind: "hush" });
     scheduleRender();
   }
 
@@ -374,7 +383,7 @@ function startRoom(name, opening) {
       steady: Boolean(p?.steady),
       waiting,
       reachable: connected && Boolean(p?.online) && !p.away,
-      // 房間裡還有別人也在發光時，節奏一樣，分不出是誰
+      // 房間裡還有別人也在發光。沒有對時就分不出是誰
       others: [...peers.values()].some((o) => o.id !== camera.id && o.beacon),
     });
   }

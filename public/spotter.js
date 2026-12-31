@@ -7,7 +7,7 @@ import { CHIP_MS, CODE, PERIOD_MS } from "./flash-code.js";
 
 // 手機主鏡頭的長邊大約看得到 67 度。網頁問不到真正的數字，差一兩成只影響箭頭指的角度
 const LONG_SIDE_VIEW = (67 * Math.PI) / 180;
-const KEEP_MS = PERIOD_MS + 100;
+const KEEP_MS = PERIOD_MS - 20;
 const HALVES = CODE.length * 2; // 比對節奏時，每半格試一次
 const LIT = Uint8Array.from([...Array(HALVES).keys()].filter((i) => CODE[i >> 1])); // 該亮的半格
 const MIN_FIT = 0.35; // 前後兩張至少要有多少地方對得上
@@ -17,10 +17,17 @@ const MAX_OFF = 0.012; // 弧度，約 0.7 度
 const COARSE = 4; // 另外用 4×4 格合併的地圖找一次，全黑的地方抓不準手抖時靠它
 
 // 以下門檻由 test/spotter.test.js 的模擬畫面決定
-const MIN_SPAN_MS = 2400; // 至少看這麼久才開始猜
 const MIN_SWING = 5; // 亮暗至少差多少（0 到 255）
-const MAYBE = 0.7;
-const SURE = 0.8;
+/**
+ * 每次用兩種長度比對：短的快，長的找得到比較暗、比較遠的。
+ * ms：最多看多久；span：至少要看到多久；synced、free：有沒有和對方對時，吻合多少才算像。
+ * 看得越短、要試的時間差越多，碰巧很像的機會越大，所以門檻越高。
+ */
+const LOOKS = [
+  { ms: 1450, span: 1250, synced: 0.86, free: 0.91 },
+  { ms: KEEP_MS, span: 2200, synced: 0.73, free: 0.79 },
+];
+const CLOSE_MS = 450; // 對時的誤差在這之內，才用 synced 的門檻
 const SURE_TIMES = 3;
 
 const { sin, cos, asin, atan2, hypot, round, floor, ceil, min, max, abs, sqrt } = Math;
@@ -268,36 +275,43 @@ export class Spotter {
   }
 
   /**
-   * 找一次，大約每 0.3 秒呼叫一次。沒有頭緒時是 null，否則是 { state, yaw, pitch, match, swing }：
-   * - maybe：有個地方像，要再看一下
+   * 找一次，大約每 0.2 秒呼叫一次。沒有頭緒時是 null，否則是 { state, yaw, pitch, match, swing }：
+   * - maybe：有個地方像，還在確認
    * - found：確定。之後就算轉開、看不到了，也會記得它在哪
    * yaw 和 pitch 是在四周地圖上的角度，交給 locate() 換成畫面上的位置。
+   * expect：和對方對過時的話，{ phase, slack } 是節奏應該走到哪、可能差幾毫秒。要比對的少很多，就能更快確定。
    */
-  search() {
-    const hit = this.#look();
+  search(expect = null) {
+    const hit = this.#look(expect);
     const last = this.#streak;
     // 連續幾次都在同一個地方、同一個節奏才算數。雜訊偶爾會很像，但不會一直在同一處
     this.#streak = hit && { ...hit, times: last && this.#same(hit, last) ? last.times + 1 : 1 };
     const known = this.#found;
-    if (hit && ((this.#streak.times >= SURE_TIMES && hit.match >= SURE) || (known && this.#same(hit, known)))) {
+    if (hit && (this.#streak.times >= SURE_TIMES || (known && this.#same(hit, known)))) {
       this.#found = { ...hit, seenAt: this.#frames.at(-1).t };
     }
     if (this.#found) return { state: "found", ...this.#found };
-    return this.#streak?.times >= 2 ? { state: "maybe", ...hit } : null;
+    return hit && (expect?.slack <= CLOSE_MS || this.#streak.times >= 2) ? { state: "maybe", ...hit } : null;
   }
 
   #same(a, b) {
-    const beat = abs(a.phase - b.phase);
-    return hypot(a.yaw - b.yaw, a.pitch - b.pitch) * this.f < 6 && min(beat, PERIOD_MS - beat) < CHIP_MS / 3;
+    return hypot(a.yaw - b.yaw, a.pitch - b.pitch) * this.f < 6 && gapOf(a.phase, b.phase) < CHIP_MS / 3;
   }
 
-  #look() {
-    const frames = this.#frames;
-    if (frames.length < 12) return null;
-    const [fine, coarse] = [compare(frames.map((s) => ({ t: s.t, ...s.fine })), 1), compare(frames.map((s) => ({ t: s.t, ...s.coarse })), COARSE)];
-    const best = coarse && !(fine?.match >= coarse.match) ? coarse : fine;
-    if (!best || best.match < MAYBE) return null;
-    return { match: best.match, swing: best.swing, phase: best.phase, yaw: best.x / this.f, pitch: best.y / this.f };
+  #look(expect) {
+    const now = this.#frames.at(-1)?.t;
+    const close = expect?.slack <= CLOSE_MS;
+    let best = null;
+    for (const { ms, span, ...pass } of LOOKS) {
+      const frames = this.#frames.filter((s) => now - s.t <= ms);
+      if (frames.length < 10 || now - frames[0].t < span) continue;
+      for (const [layer, scale] of [["fine", 1], ["coarse", COARSE]]) {
+        const hit = compare(frames.map((s) => ({ t: s.t, ...s[layer] })), scale, span, expect);
+        const margin = hit ? hit.match - (close ? pass.synced : pass.free) : -1;
+        if (margin >= 0 && !(best?.margin >= margin)) best = { ...hit, margin };
+      }
+    }
+    return best && { match: best.match, swing: best.swing, phase: best.phase, yaw: best.x / this.f, pitch: best.y / this.f };
   }
 
   /** 四周地圖上的方向，現在在畫面的哪裡。inside 為 false 時，angle 是該往哪轉（0 是上、90 是右） */
@@ -337,8 +351,14 @@ function merge({ x0, y0, w, h, px }) {
   return { x0: x0 / COARSE, y0: y0 / COARSE, w: W, h: H, px: out };
 }
 
+/** 兩個節奏位置差多少毫秒 */
+const gapOf = (a, b) => {
+  const d = (((a - b) % PERIOD_MS) + PERIOD_MS) % PERIOD_MS;
+  return min(d, PERIOD_MS - d);
+};
+
 /** 最近一張畫面的每一格，和節奏比對，回傳最吻合的地方 */
-function compare(frames, scale) {
+function compare(frames, scale, minSpan, expect) {
   const now = frames.at(-1);
   const { w, h, x0, y0 } = now;
   const size = w * h;
@@ -362,7 +382,8 @@ function compare(frames, scale) {
   const bins = new Float32Array(HALVES);
   const hits = new Uint8Array(HALVES);
   const slot = frames.map((s) => floor((s.t / CHIP_MS) * 2) % HALVES);
-  const need = (frames.length * MIN_SPAN_MS) / max(MIN_SPAN_MS, now.t - frames[0].t);
+  const need = (frames.length * minSpan) / max(minSpan, now.t - frames[0].t);
+  const tries = [...Array(HALVES).keys()].filter((p) => !expect || gapOf((p * CHIP_MS) / 2, expect.phase) <= expect.slack + CHIP_MS / 4);
   // 亮暗各半時，亮度的標準差約是亮暗差的一半
   const minVariance = (MIN_SWING / 2) ** 2 * 0.8;
   const found = [];
@@ -389,11 +410,11 @@ function compare(frames, scale) {
         bins[slot[k]] += v;
         hits[slot[k]]++;
       }
-      if (now.t - first < MIN_SPAN_MS) continue;
+      if (now.t - first < minSpan) continue;
       // 先每半格粗略比一次
       let top = -1;
       let phase = 0;
-      for (let p = 0; p < HALVES; p++) {
+      for (const p of tries) {
         let on = 0;
         let onSum = 0;
         for (let k = 0; k < LIT.length; k++) {
