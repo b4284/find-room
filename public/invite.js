@@ -16,11 +16,11 @@ function drawQr(text) {
   $("qr-path").setAttribute("d", d);
 }
 
-/** 「邀請」視窗：QR code、傳送連結、複製連結 */
-export function setupInvite(code, roomKey, codeText) {
+/** 「邀請」視窗：QR code、傳送連結、複製連結。path 和 secret 是連結在 # 前後的部分 */
+export function setupInvite(path, secret, text) {
   // openExternalBrowser 讓 LINE 用手機的瀏覽器開啟，內建瀏覽器常拿不到定位
   // # 後面是金鑰，瀏覽器不會送給伺服器
-  const url = `${location.origin}/r/${code}?openExternalBrowser=1#${roomKey}`;
+  const url = `${location.origin}${path}?openExternalBrowser=1#${secret}`;
   const dialog = $("invite");
   drawQr(url);
   if (["localhost", "127.0.0.1"].includes(location.hostname)) {
@@ -36,7 +36,7 @@ export function setupInvite(code, roomKey, codeText) {
 
   $("send").hidden = !navigator.share;
   $("send").onclick = () =>
-    navigator.share({ title: "找到彼此", text: `加入房間 ${codeText}`, url }).catch(() => {});
+    navigator.share({ title: "找到彼此", text, url }).catch(() => {});
 
   $("copy").onclick = async () => {
     let done = "已複製";

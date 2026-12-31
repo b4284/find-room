@@ -284,7 +284,7 @@ function startRoom(name, opening) {
     location.assign("/");
   };
 
-  setupInvite(code, roomKey, showCode(code));
+  setupInvite(`/r/${code}`, roomKey, `加入房間 ${showCode(code)}`);
 
   $("here").onclick = () => beacon.start(`${name}在這裡`, "self");
   $("call").onclick = () => {

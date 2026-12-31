@@ -1,0 +1,31 @@
+:root { --moved: #257de0; --heard: #f47230; }
+@media (prefers-color-scheme: dark) { :root { --moved: #338ced; --heard: #e76624; } }
+#lab { display: grid; gap: 16px; align-content: start; }
+#lab header h1 { flex: 1; font-size: 22px; }
+#status { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-weight: 600; }
+#setup, #moving, #results { display: grid; gap: 12px; }
+#setup label { margin: 0 0 -4px; }
+#setup .check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; font-weight: 400; }
+.check input { width: 22px; min-height: 22px; flex: none; accent-color: var(--accent); }
+select { font: inherit; color: inherit; min-height: 48px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); padding: 0 12px; }
+button:disabled { opacity: .5; cursor: default; }
+#cue { display: grid; place-items: center; min-height: 46vh; border-radius: 16px; background: var(--panel); border: 1px solid var(--line); font-size: 56px; font-weight: 800; }
+#cue.push { background: var(--moved); color: #fff; }
+#cue.pull { background: var(--ink); color: var(--bg); }
+progress { width: 100%; accent-color: var(--accent); }
+#verdict { margin: 0; font-size: 28px; line-height: 1.25; }
+figure { margin: 0; }
+figcaption { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 14px; color: var(--muted); }
+.key::before { content: ""; display: inline-block; width: 16px; height: 3px; border-radius: 2px; margin-right: 6px; vertical-align: middle; background: var(--c); }
+.key.moved { --c: var(--moved); }
+.key.heard { --c: var(--heard); }
+#chart { display: block; width: 100%; margin: 6px 0; }
+#chart line { stroke: var(--line); }
+#chart text { fill: var(--muted); font-size: 10px; }
+#chart path { fill: none; stroke-width: 2; stroke-linejoin: round; }
+#chart .moved { stroke: var(--moved); }
+#chart .heard { stroke: var(--heard); }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 6px 8px 0; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-size: 14px; }
+textarea { width: 100%; font: 13px/1.4 ui-monospace, monospace; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; }
