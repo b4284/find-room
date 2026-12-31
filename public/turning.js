@@ -14,7 +14,8 @@ const LATE = 3; // 錯把反射當成直達時，最多多算幾公尺
 const WRONG = 0.1; // 直達聲仍然量錯的機會
 const BLOCKED_WRONG = 0.5;
 const SURE = 0.9; // 誤差範圍要涵蓋的機會
-export const MAX_ERROR = 45; // 誤差範圍超過這個角度，就不給方向
+export const MAX_ERROR = 30; // 誤差範圍超過這個角度，就不給方向
+export const GOOD_ERROR = 20; // 先量 6 個方向，誤差範圍在這個角度內就夠了，否則再補 6 個
 export const MIN_POINTS = 6;
 
 /** 手機在 turn 方向時離對方多遠。center：轉動中心離對方多遠 */
@@ -78,4 +79,14 @@ function halfWidth(chance, total, turn) {
   let sum = 0;
   for (const [away, c] of byDistance) if ((sum += c) >= SURE * total) return Math.ceil(away + STEP / 2);
   return 180;
+}
+
+/**
+ * 找到方向後往箭頭走，依目前的距離決定要說什麼。start：轉圈時的距離；nearest：之後量到最近的距離。
+ * 箭頭指的是從轉圈的位置看過去的方向，走近之後同樣的偏差會變成更大的角度。
+ */
+export function advice(start, nearest, meters) {
+  if (meters <= 1.5) return "here";
+  if (meters > Math.min(start, nearest) + 1.5) return "away";
+  return meters < start * 0.4 ? "close" : "walk";
 }

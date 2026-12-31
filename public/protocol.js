@@ -23,6 +23,7 @@ export function cleanState(raw) {
     name: cleanName(raw?.name),
     away: raw?.away === true,
     beacon: ["self", "called"].includes(raw?.beacon) ? raw.beacon : false,
+    sound: raw?.sound === true,
     pos: cleanPos(raw?.pos),
   };
 }

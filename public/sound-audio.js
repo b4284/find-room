@@ -1,3 +1,11 @@
+export const canUseSound = Boolean(globalThis.AudioWorkletNode && globalThis.navigator?.mediaDevices?.getUserMedia);
+
+/** 麥克風打不開的原因 */
+export const micProblem = (e) =>
+  e.name === "NotAllowedError"
+    ? "沒有麥克風權限。請在瀏覽器的網站設定允許麥克風，再按一次。"
+    : `麥克風打不開（${e.name}：${e.message}）`;
+
 const KEEP_S = 15; // 只留最近幾秒的錄音，而且只在記憶體
 
 /** 同時錄音和播放。錄音不會離開這台裝置 */
@@ -14,6 +22,8 @@ export class SoundAudio {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
     });
     this.track = stream.getAudioTracks()[0];
+    // 等待允許的期間已經取消
+    if (this.closed) return this.track.stop();
     await resumed;
     await this.ctx.audioWorklet.addModule("/recorder-worklet.js");
     const recorder = new AudioWorkletNode(this.ctx, "recorder", { channelCount: 1, channelCountMode: "explicit" });
@@ -39,6 +49,14 @@ export class SoundAudio {
   /** 切到別的 App 再回來時，瀏覽器可能暫停了聲音 */
   resume() {
     this.ctx.resume().catch(() => {});
+  }
+
+  /** 關掉麥克風，丟掉錄音 */
+  close() {
+    this.closed = true;
+    this.track?.stop();
+    if (this.ctx && this.ctx.state !== "closed") this.ctx.close().catch(() => {});
+    this.#blocks = [];
   }
 
   /** 播放，並等到聲音確定已經放完、也錄完 */

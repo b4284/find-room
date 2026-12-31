@@ -1,5 +1,6 @@
 import { Beacon } from "./beacon.js";
 import { Connection } from "./connection.js";
+import { FindBySound } from "./find-by-sound.js";
 import { describeAge, describeDirection, describeDistance, formatMeters, FRESH_MS, POOR_ACC, relate } from "./geo.js";
 import { setupInvite } from "./invite.js";
 import { cleanState, newRoomCode, ROOM_CODE } from "./protocol.js";
@@ -12,6 +13,7 @@ const SEND_EVERY_MS = 2000;
 const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太快
 const FORGET_MS = 30 * 60_000;
 const CALL_WAIT_MS = 6000;
+const SOUND_METERS = 15; // 聲音量得到的距離。GPS 算起來可能在這個範圍內，才顯示「用聲音找」
 const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
@@ -109,6 +111,7 @@ function startRoom(name, opening) {
   });
   const beacon = new Beacon(() => sendState());
   beacon.prepare();
+  const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop() });
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
   opening.then((opened) => {
@@ -158,6 +161,7 @@ function startRoom(name, opening) {
       await receiveMessage(msg);
     } else if (msg.t === "gone") {
       peers.delete(msg.id);
+      bySound.lost(msg.id);
       locked.delete(msg.id);
       if (selected === msg.id) selected = null;
     }
@@ -169,7 +173,10 @@ function startRoom(name, opening) {
     const msg = sender && (await room.openMessage(data, from));
     if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
     sender.msgSeq = msg.seq;
-    if (msg.kind === "hush") {
+    // 用聲音找的時候不發光發聲，兩種聲音會互相干擾
+    if (bySound.active || msg.kind === "sound-ask") {
+      bySound.receive(from, sender.name, msg);
+    } else if (msg.kind === "hush") {
       if (beacon.active === "called") beacon.stop();
     } else if (msg.kind === "call") {
       // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
@@ -221,6 +228,7 @@ function startRoom(name, opening) {
       name,
       away: document.visibilityState !== "visible",
       beacon: beacon.active,
+      sound: FindBySound.supported,
       pos: fix && { lat: fix.lat, lng: fix.lng, acc: fix.acc, age: Math.max(0, now - fix.at) },
     };
   }
@@ -237,9 +245,9 @@ function startRoom(name, opening) {
     outbox = outbox.then(job).catch((e) => console.error(e));
   }
 
-  function sendMessage(to, kind) {
+  function sendMessage(to, body) {
     if (!connected) return false;
-    const sealing = room.sealMessage({ kind }, to);
+    const sealing = room.sealMessage(body, to);
     outOrder(async () => connection.send({ t: "send", to, data: await sealing }));
     return true;
   }
@@ -264,7 +272,10 @@ function startRoom(name, opening) {
   document.addEventListener("visibilitychange", () => {
     if (fatal || !connection) return;
     sendState();
-    if (document.visibilityState !== "visible") return beacon.stop();
+    if (document.visibilityState !== "visible") {
+      bySound.stop(); // 瀏覽器會暫停錄音，量不到了
+      return beacon.stop();
+    }
     beacon.prepare();
     // 重新打開：立刻重連、重新定位、重新保持螢幕開啟
     connection.check();
@@ -276,6 +287,7 @@ function startRoom(name, opening) {
   $("leave").onclick = () => {
     clearInterval(ticker);
     beacon.stop();
+    bySound.stop();
     connection?.send({ t: "leave" });
     connection?.close();
     locator.stop();
@@ -289,9 +301,14 @@ function startRoom(name, opening) {
   $("here").onclick = () => beacon.start(`${name}在這裡`, "self");
   $("call").onclick = () => {
     const { id } = $("call").dataset;
-    if (peers.get(id)?.beacon === "called") return sendMessage(id, "hush");
-    if (sendMessage(id, "call")) call = { id, at: Date.now(), answered: false };
+    if (peers.get(id)?.beacon === "called") return sendMessage(id, { kind: "hush" });
+    if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: false };
     scheduleRender();
+  };
+
+  $("by-sound").onclick = () => {
+    const p = peers.get($("by-sound").dataset.id);
+    if (p) bySound.seek(p.id, p.name);
   };
 
   // ---- 畫面 ----
@@ -358,6 +375,10 @@ function startRoom(name, opening) {
     $("target-distance").textContent = main;
     $("target-detail").textContent = detail;
     renderCall(p, now);
+    const bySoundButton = $("by-sound");
+    const near = !p?.rel || p.rel.dist - p.rel.radius <= SOUND_METERS;
+    bySoundButton.hidden = !p?.online || p.away || !p.sound || !connected || !FindBySound.supported || !near;
+    if (p) bySoundButton.dataset.id = p.id;
     $("target").className = p?.rel && !p.rel.fresh ? "stale" : "";
   }
 

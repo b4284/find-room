@@ -60,6 +60,7 @@
     <p id="target-distance"></p>
     <p id="target-detail"></p>
     <button id="call" hidden></button>
+    <button id="by-sound" hidden>用聲音找（15 公尺內）</button>
   </section>
 
   <svg id="radar" viewBox="0 0 360 360" role="img" aria-label="其他人的方位圖">
@@ -85,6 +86,26 @@
       <button id="beacon-led">一起開背面的燈</button>
       <p id="beacon-note" class="fine" role="status"></p>
       <button id="beacon-stop" class="primary">停止</button>
+    </div>
+  </dialog>
+
+  <dialog id="sound" aria-labelledby="sound-title">
+    <div>
+      <h2 id="sound-title"></h2>
+      <p id="sound-distance" role="status"></p>
+      <p id="sound-text" role="status"></p>
+      <section id="circle" hidden>
+        <p id="circle-text" role="status"></p>
+        <svg id="dial" viewBox="-100 -112 200 212" role="img" aria-label="手機朝向，上方是手機頂部">
+          <path class="top" d="M0 -98L7 -110L-7 -110Z"/>
+          <g id="dial-live"></g>
+          <text id="dial-count" y="9" text-anchor="middle"></text>
+        </svg>
+        <button id="circle-stop">提早結束並計算</button>
+      </section>
+      <button id="sound-yes" class="primary">同意，並允許麥克風</button>
+      <button id="sound-again" class="primary">再轉一圈</button>
+      <button id="sound-stop">停止</button>
     </div>
   </dialog>
 
