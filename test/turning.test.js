@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { norm180 } from "../public/geo.js";
-import { advice, findDirection, MAX_ERROR, reachDistance } from "../public/turning.js";
+import { findDirection, MAX_ERROR, reachDistance } from "../public/turning.js";
 import { gaussian, random } from "./acoustics.js";
 
 /** 轉一圈。body：背對對方時，身體擋住直達聲的機會 */
@@ -45,12 +45,4 @@ test("手沒有伸出去、資料太少時，不給方向", () => {
     assert.ok(findDirection(circle(seed, { toward: 0, center: 4, reach: 0, body: 0 })).error > MAX_ERROR);
   }
   assert.equal(findDirection(circle(45, { toward: 0, center: 4, stops: 5, body: 0 })), null);
-});
-
-test("走動時的提示", () => {
-  assert.equal(advice(6, Infinity, 5.5), "walk");
-  assert.equal(advice(6, 4, 6), "away");
-  assert.equal(advice(6, 5, 7.8), "away");
-  assert.equal(advice(6, 3, 2.2), "close");
-  assert.equal(advice(6, 3, 1.2), "here");
 });

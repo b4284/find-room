@@ -1,16 +1,20 @@
 // 兩台裝置用聲音量一次距離的過程。找人畫面和測試頁共用。
 //
 //   發起的一台              另一台
-//   listen          →      開始錄音
-//                   ←      listening
-//   發聲，turn      →      發聲
+//   listen，同時發聲  →      開始錄音，等對方的聲音過去後發聲
 //                   ←      heard（它量到的間隔）
 //   算出距離
-import { CODE_BYTES, distance, makeSignals, makeTrain, measureGap, pathAround } from "./ranging.js";
+//
+// 每次約 1.5 秒，可以一直量。
+import { CODE_BYTES, distance, makeSignals, makeTrain, measureGap, pathAround, TRAIN_S } from "./ranging.js";
 import { deriveCode, newRoomKey } from "./secure.js";
 
 export const REPLY_MS = 4000;
 const MAX_METERS = 60;
+const CLEAR_S = 0.2; // 對方的聲音放完後，等回音變小再發聲
+const TAIL_S = [0.2, 0.3, 0.45]; // 放完後多錄多久。錄音比較慢的手機，錄不到自己的聲音就加長
+
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 /** 找人時只傳算距離需要的數字 */
 const brief = ({ gap, error, other }) => ({ gap, error, other: other && { clear: other.clear, rise: other.rise } });
@@ -19,6 +23,7 @@ export class SoundLink {
   #waiting = new Map(); // 正在等的回覆
   #listening = null; // 對方發起的那一次
   #closed = false;
+  #tail = 0;
 
   /** tell(to, body)：送加密訊息。describe(量到的)：要傳給對方、也留在結果裡的內容 */
   constructor({ audio, roomKey, tell, describe = brief }) {
@@ -30,19 +35,19 @@ export class SoundLink {
     return this.#listening?.id;
   }
 
-  /** 量一次。回傳 { id, meters, blocked, around, mine, theirs }，量不到時有 error */
+  /** 量一次。回傳 { id, at, meters, blocked, around, mine, theirs }，量不到時有 error */
   async measure(to, extra = {}) {
     const id = newRoomKey();
     try {
       const { audio } = this;
+      const signals = await this.#signals(id);
+      const [own, other] = signals;
       const from = audio.now;
-      const [own, other] = await this.#signals(id);
-      const ready = this.#reply("listening", id);
-      await this.tell(to, { ...extra, kind: "listen", id });
-      await ready;
-      await audio.play(makeTrain(audio.rate, own));
       const heard = this.#reply("heard", id);
-      await this.tell(to, { kind: "turn", id });
+      heard.catch(() => {}); // 下面才會處理
+      await this.tell(to, { ...extra, kind: "listen", id, late: audio.latency });
+      const started = Date.now() + audio.latency * 1000;
+      audio.play(makeTrain(audio.rate, own));
       const theirs = cleanGap((await heard).mine);
       const mine = this.describe(measureGap(audio.since(from), audio.rate, own, other, true));
       const error = (mine.error && `first-${mine.error}`) ?? (theirs.error && `second-${theirs.error}`);
@@ -51,7 +56,8 @@ export class SoundLink {
       if (meters < -0.5 || meters > MAX_METERS) return { id, error: "range", mine, theirs };
       const blocked = !(mine.other.clear && theirs.other?.clear);
       const around = blocked ? pathAround(meters, mine.other.rise, Number(theirs.other?.rise) || 0) : undefined;
-      return { id, meters: Math.round(meters * 1000) / 1000, blocked, around, mine, theirs };
+      const at = started + (TRAIN_S + mine.gap) * 500; // 兩段聲音的中間
+      return { id, at, meters: Math.round(meters * 1000) / 1000, blocked, around, mine, theirs };
     } catch (e) {
       if (!["no-reply", "closed"].includes(e.message)) console.error(e);
       return { id, error: ["no-reply", "closed"].includes(e.message) ? e.message : String(e) };
@@ -62,7 +68,6 @@ export class SoundLink {
   receive(from, body) {
     if (this.#closed) return;
     if (body.kind === "listen") this.#listen(from, body).catch((e) => console.error(e));
-    else if (body.kind === "turn") this.#answer(from, body).catch((e) => console.error(e));
     else this.#waiting.get(body.kind + body.id)?.ok(body);
   }
 
@@ -77,21 +82,20 @@ export class SoundLink {
     for (const { no } of this.#waiting.values()) no(new Error("closed"));
   }
 
-  async #listen(from, { id }) {
-    const round = (this.#listening = { id, from: this.audio.now, signals: this.#signals(id) });
-    await round.signals;
-    await this.tell(from, { kind: "listening", id });
-  }
-
-  async #answer(from, { id }) {
-    const round = this.#listening;
-    if (round?.id !== id || round.answered) return;
-    round.answered = true;
+  async #listen(to, { id, late }) {
     const { audio } = this;
-    const [first, second] = await round.signals;
-    await audio.play(makeTrain(audio.rate, second));
+    this.#listening = { id };
+    const from = audio.now;
+    const wait = sleep((TRAIN_S + CLEAR_S + Math.min(1, Math.max(0, Number(late) || 0))) * 1000);
+    const [first, second] = await this.#signals(id);
+    await wait;
     if (this.#closed) return;
-    await this.tell(from, { kind: "heard", id, mine: this.describe(measureGap(audio.since(round.from), audio.rate, second, first, false)) });
+    audio.play(makeTrain(audio.rate, second));
+    await sleep((TRAIN_S + audio.latency + TAIL_S[this.#tail]) * 1000);
+    if (this.#closed) return;
+    const measured = measureGap(audio.since(from), audio.rate, second, first, false);
+    if (measured.error === "own" && this.#tail < TAIL_S.length - 1) this.#tail++;
+    await this.tell(to, { kind: "heard", id, mine: this.describe(measured) });
   }
 
   #reply(kind, id) {

@@ -11,10 +11,10 @@
 // 蓋掉較弱的直達聲。
 const LOW_HZ = 2000;
 const HIGH_HZ = 10000; // 頻段越寬，越分得開直達聲和只多走幾十公分的反射
-const SWEEP_S = 0.1;
+const SWEEP_S = 0.05; // 短一點才能一直量，走動時也比較不會糊掉
 const COUNT = 4;
-const REST_S = 0.1; // 兩個音之間至少隔多久，最多再加 JITTER_S
-const JITTER_S = 0.08;
+const REST_S = 0.05; // 兩個音之間至少隔多久，最多再加 JITTER_S
+const JITTER_S = 0.04;
 /** 一段聲音最長多久 */
 export const TRAIN_S = COUNT * SWEEP_S + (COUNT - 1) * (REST_S + JITTER_S);
 /** 一輪需要幾個 byte 的隨機碼：掃的方向，加上兩段聲音各 3 個間隔 */
@@ -37,6 +37,10 @@ const CLEAR_MS = 1.5;
 const RISE_SHARE = 0.316;
 const SAME_MS = 0.35; // 4 個音的回音輪廓要對齊到這個程度（約 12 公分）
 const MIN_AGREE = 3;
+// 走動時，4 個音之間的距離一直在變，要連速度一起找。公尺／秒，正的是遠離
+const MAX_SPEED = 1.65;
+const SPEED_STEP = 0.15;
+const STILL_BONUS = 1.05; // 差不多時當作沒有移動
 
 /** 由隨機碼產生先發聲和後發聲的信號 */
 export function makeSignals(code) {
@@ -87,8 +91,8 @@ export function measureGap(samples, rate, ownSignal, otherSignal, first) {
   if (own.error !== undefined) return { error: `own${own.error}`, own };
   // 自己的聲音通常大得多，所以先找到它，再到它的前面或後面找對方的
   const other = first
-    ? findTrain(levels, rate, otherSignal, own.at + span + Math.round(0.1 * rate), samples.length - span)
-    : findTrain(levels, rate, otherSignal, 0, own.at - span);
+    ? findTrain(levels, rate, otherSignal, own.at + span + Math.round(0.1 * rate), samples.length - span, true)
+    : findTrain(levels, rate, otherSignal, 0, own.at - span, true);
   if (other.error !== undefined) return { error: `other${other.error}`, own, other };
   return { gap: Math.abs(other.at - own.at) / rate, own, other };
 }
@@ -115,35 +119,58 @@ export function combine(meters, within = 0.15) {
   return close.length >= 3 && close.length > meters.length / 2 ? median(close) : null;
 }
 
-/** 在 [from, to) 找一段聲音的開頭。失敗時 error 是空字串（沒聽到）或 "-broken"（對不起來） */
-function findTrain(levels, rate, signal, from, to) {
+/**
+ * 距離以每秒 speed 公尺變遠時，每個音比原本的時間表晚幾秒到，以整段聲音的中間為準。
+ * 除了路程變長，頻率也會變低，往上掃的音看起來就像晚到，往下掃的像早到。
+ */
+function slips(signal, speed) {
+  const middle = signal.reduce((sum, { at }) => sum + at, 0) / COUNT;
+  const chirp = (((LOW_HZ + HIGH_HZ) / 2) * SWEEP_S) / (HIGH_HZ - LOW_HZ);
+  return signal.map(({ at, rising }) => (speed / SPEED) * (at - middle + (rising ? chirp : -chirp)));
+}
+
+/**
+ * 在 [from, to) 找一段聲音的開頭。moving：兩台之間的距離可能正在變，要連速度一起找。
+ * 失敗時 error 是空字串（沒聽到）或 "-broken"（對不起來）
+ */
+function findTrain(levels, rate, signal, from, to, moving = false) {
   const ms = rate / 1000;
   if (to - from < 60 * ms) return { error: "-broken" };
-  const tones = signal.map(({ at, rising }) => ({ level: rising ? levels.rising : levels.falling, at: Math.round(at * rate) }));
 
   // 4 個音疊在一起看。去掉最大和最小的再平均，單獨一次的拍手聲或別人的聲音才不會算進來
-  const sum = new Float32Array(to - from);
-  let top = 0;
-  for (let i = 0; i < sum.length; i++) {
-    let total = 0;
-    let least = Infinity;
-    let most = 0;
-    for (const { level, at } of tones) {
-      const v = level[from + i + at];
-      total += v;
-      if (v < least) least = v;
-      if (v > most) most = v;
+  const stack = (speed) => {
+    const late = slips(signal, speed);
+    const tones = signal.map(({ at, rising }, k) => ({
+      level: rising ? levels.rising : levels.falling,
+      at: Math.round((at + late[k]) * rate),
+    }));
+    const [a, b, c, d] = tones.map(({ level, at }) => level.subarray(Math.max(0, from + at)));
+    const sum = new Float32Array(to - from);
+    let top = 0;
+    for (let i = 0; i < sum.length; i++) {
+      const [p, q, r, s] = [a[i] || 0, b[i] || 0, c[i] || 0, d[i] || 0];
+      sum[i] = (p + q + r + s - Math.min(p, q, r, s) - Math.max(p, q, r, s)) / (COUNT - 2);
+      if (sum[i] > sum[top]) top = i;
     }
-    sum[i] = (total - least - most) / (COUNT - 2);
-    if (sum[i] > sum[top]) top = i;
+    return { speed, tones, sum, top };
+  };
+  let best = stack(0);
+  const still = best.sum[best.top] * STILL_BONUS;
+  if (moving) {
+    for (let speed = SPEED_STEP; speed <= MAX_SPEED + 0.01; speed += SPEED_STEP) {
+      for (const next of [stack(speed), stack(-speed)]) {
+        if (next.sum[next.top] > Math.max(still, best.sum[best.top])) best = next;
+      }
+    }
   }
+  const { tones, sum, top } = best;
 
   // 背景取「整段」和「到達前一刻」較大的。別人的聲音會讓到達前也變高，不會突然出現一個峰
   const back = Math.round(LOOK_BACK_MS * ms);
   const before = sum.subarray(Math.max(0, top - back - Math.round(20 * ms)), Math.max(1, top - back));
   const noise = Math.max(background(sum), background(before));
   const db = (x) => Math.round(20 * Math.log10(x));
-  const info = { snr: db(sum[top] / noise), level: db(sum[top]) };
+  const info = { snr: db(sum[top] / noise), level: db(sum[top]), speed: Math.round(best.speed * 100) / 100 };
   if (!(sum[top] >= MIN_RATIO * noise)) return { error: "", ...info };
 
   // 直達聲一定最早到，但可能比反射弱很多，所以取第一個高出背景的峰，不是最強的

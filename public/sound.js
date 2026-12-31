@@ -5,10 +5,10 @@ import { setupInvite } from "./invite.js";
 import { newRoomCode, ROOM_CODE } from "./protocol.js";
 import { combine } from "./ranging.js";
 import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
-import { Compass, ScreenAwake } from "./sensors.js";
+import { Compass, ScreenAwake, TurnSensor } from "./sensors.js";
 import { canUseSound, micProblem, SoundAudio } from "./sound-audio.js";
 import { REPLY_MS, SoundLink } from "./sound-link.js";
-import { Circle, TurnSensor } from "./sound-turn.js";
+import { Circle } from "./sound-turn.js";
 import { VERSION } from "./version.js";
 
 // 沒量到就自動再試，量到 5 次為止
@@ -194,7 +194,7 @@ function startLab(audio, room) {
     let good = 0;
     for (let i = 1; i <= MAX_ROUNDS; i++) {
       $("status").textContent = `量測中，已量到 ${good} 次，目標 ${ENOUGH} 次。請保持安靜，不要移動。`;
-      const { id, ...measured } = await link.measure(to);
+      const { id, at, ...measured } = await link.measure(to);
       const result = { actual, ...measured };
       if (!result.error) good++;
       record(result);
@@ -219,7 +219,7 @@ function startLab(audio, room) {
     let last;
     const { points, silent, direction } = await circle.run(
       () => link.measure(to, { circle: true }),
-      ({ id, ...result }) => {
+      ({ id, at, ...result }) => {
         last = id;
         note({ circle: circles, ...result, mine: result.mine && { ...result.mine, pose: "top" } });
       },

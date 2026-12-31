@@ -80,13 +80,3 @@ function halfWidth(chance, total, turn) {
   for (const [away, c] of byDistance) if ((sum += c) >= SURE * total) return Math.ceil(away + STEP / 2);
   return 180;
 }
-
-/**
- * 找到方向後往箭頭走，依目前的距離決定要說什麼。start：轉圈時的距離；nearest：之後量到最近的距離。
- * 箭頭指的是從轉圈的位置看過去的方向，走近之後同樣的偏差會變成更大的角度。
- */
-export function advice(start, nearest, meters) {
-  if (meters <= 1.5) return "here";
-  if (meters > Math.min(start, nearest) + 1.5) return "away";
-  return meters < start * 0.4 ? "close" : "walk";
-}

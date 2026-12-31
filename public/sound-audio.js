@@ -59,16 +59,18 @@ export class SoundAudio {
     this.#blocks = [];
   }
 
-  /** 播放，並等到聲音確定已經放完、也錄完 */
-  async play(samples) {
+  /** 從呼叫 play 到真的發出聲音，大約幾秒 */
+  get latency() {
+    return Math.min(this.ctx.outputLatency || 0.1, 1);
+  }
+
+  play(samples) {
     const buffer = this.ctx.createBuffer(1, samples.length, this.rate);
     buffer.copyToChannel(samples, 0);
     const source = this.ctx.createBufferSource();
     source.buffer = buffer;
     source.connect(this.ctx.destination);
     source.start();
-    const latency = Math.min(this.ctx.outputLatency || 0.1, 1);
-    await new Promise((r) => setTimeout(r, (buffer.duration + latency + 0.45) * 1000));
   }
 
   /** 從 start 到現在的錄音 */

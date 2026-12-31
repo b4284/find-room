@@ -100,20 +100,9 @@ dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
 /* 要求減少動態效果的人：持續亮著，不閃 */
 @media (prefers-reduced-motion: reduce) { #beacon { background: #ffe83d; } }
 
-/* 用聲音找。#circle 和測試頁共用 */
-#circle-text { font-size: 20px; font-weight: 700; min-height: 3em; text-align: center; text-wrap: balance; }
-#dial { width: min(100%, 320px); justify-self: center; }
-#dial .top { fill: var(--ink); }
-#dial .stop { fill: none; stroke: var(--muted); stroke-width: 2; }
-#dial .stop.done { fill: var(--accent); stroke: var(--accent); }
-#dial .stop.now { stroke: var(--accent); stroke-width: 5; }
-#dial .stop.failed { stroke-dasharray: 3 3; }
-#dial .range { fill: var(--accent); opacity: .22; }
-#dial .arrow { fill: var(--accent); }
-#dial text { fill: var(--ink); font-size: 30px; font-weight: 700; }
+#sound-status { color: var(--accent); font-weight: 600; }
 #by-sound { margin-top: 10px; }
-#sound { max-height: calc(100dvh - 24px); }
-#sound #circle { display: grid; gap: 12px; }
+#by-sound[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#sound-log { width: 100%; margin-top: 8px; }
 #sound-title { overflow-wrap: anywhere; }
-#sound-distance { font-size: 34px; line-height: 1.2; font-weight: 750; font-variant-numeric: tabular-nums; }
-#sound-distance:empty { display: none; }
+.distance-ring { fill: none; stroke: var(--c); stroke-width: 4; stroke-dasharray: 10 7; }

@@ -1,6 +1,6 @@
 // 「轉一圈找方向」的畫面：帶使用者停在 6 個方向，各量一次距離，再畫出對方的方向。
-// 誤差太大時，再補中間的 6 個。找人畫面和測試頁共用。
-import { headingFromOrientation, norm180, norm360 } from "./geo.js";
+// 誤差太大時，再補中間的 6 個。
+import { norm180, norm360 } from "./geo.js";
 import { findDirection, GOOD_ERROR, MAX_ERROR, MIN_POINTS } from "./turning.js";
 
 const STOPS = 12;
@@ -22,31 +22,6 @@ const point = (angle, r) => {
   const a = (angle * Math.PI) / 180;
   return `${(r * Math.sin(a)).toFixed(1)} ${(-r * Math.cos(a)).toFixed(1)}`;
 };
-
-/**
- * 手機轉到哪個朝向。陀螺儀的角度起點不固定，但不受室內磁場影響，所以優先用；
- * 只有指南針時用指南針。
- */
-export class TurnSensor {
-  #gyro = null;
-
-  constructor(compass) {
-    this.compass = compass;
-    addEventListener("deviceorientation", (e) => {
-      // iPhone 的 alpha 也是相對角度，指南針在另一個欄位
-      if (e.alpha === null || e.absolute) return;
-      this.#gyro = norm360(headingFromOrientation(e.alpha, e.beta, e.gamma) + (screen.orientation?.angle ?? 0));
-    });
-  }
-
-  get source() {
-    return this.#gyro !== null ? "gyro" : this.compass.heading !== null ? "compass" : null;
-  }
-
-  read(source) {
-    return source === "gyro" ? this.#gyro : this.compass.heading;
-  }
-}
 
 export class Circle {
   #source = null;

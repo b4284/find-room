@@ -20,6 +20,7 @@ const at = (angle, r) => {
 const xy = (p) => p.map((n) => n.toFixed(1)).join(" ");
 
 const marks = new Map();
+let lastRange = 20;
 
 function makeMark(id, onPick) {
   const dot = svg("g", "dot", $("dots"));
@@ -39,7 +40,11 @@ export function drawRadar(items, heading, onPick) {
   const focus = items.find((i) => i.selected);
   // 誤差蓋過我時，放大範圍讓整個誤差圈看得到
   const extent = ({ rel }) => Math.max(1.1 * rel.dist, rel.mode === "near" ? rel.dist + rel.radius : 0);
-  const range = niceRange(focus ? extent(focus) : Math.max(0, ...items.map(extent)));
+  const wanted = focus ? extent(focus) : Math.max(0, ...items.map(extent));
+  // 聲音量得比較準，可以放大到 5 公尺。剛好在邊界時不要一直切換
+  const close = focus?.rel.sound;
+  const range = close && lastRange <= 20 && wanted <= lastRange && wanted > lastRange * 0.4 ? lastRange : niceRange(wanted, close ? 5 : 20);
+  lastRange = range;
   $("range-half").textContent = label(range / 2);
   $("range-full").textContent = label(range);
   const [nx, ny] = at(-(heading ?? 0), R + 15);
@@ -63,7 +68,13 @@ export function drawRadar(items, heading, onPick) {
 
     let d = "";
     let cls = "pointer";
-    if (selected && rel.mode === "arrow" && r > 50) {
+    const ring = rel.mode === "ring";
+    if (ring) {
+      // 只知道距離，不知道哪一邊
+      cls = "distance-ring";
+      const q = Math.max(r, 16);
+      d = `M${C} ${C - q} A${q} ${q} 0 1 1 ${C - 0.01} ${C - q}`;
+    } else if (selected && rel.mode === "arrow" && r > 50) {
       const tip = at(angle, r - 21);
       const back = r - 33;
       d = `M${xy(at(angle, 24))} L${xy(tip)} M${xy(at(angle - 420 / back, back))} L${xy(tip)} L${xy(at(angle + 420 / back, back))}`;
@@ -81,6 +92,7 @@ export function drawRadar(items, heading, onPick) {
     m.dot.setAttribute("class", `dot${stale}${vague}`);
     m.dot.style.setProperty("--c", color);
     m.letter.textContent = letter;
+    m.dot.style.display = m.blur.style.display = ring ? "none" : "";
   }
   for (const [id, m] of marks) {
     if (seen.has(id)) continue;

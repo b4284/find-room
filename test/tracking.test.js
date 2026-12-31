@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { norm180 } from "../public/geo.js";
+import { StepFilter } from "../public/sensors.js";
+import { Tracker } from "../public/tracking.js";
+import { gaussian, random } from "./acoustics.js";
+
+const rad = (d) => (d * Math.PI) / 180;
+
+/**
+ * 模擬一個人拿著手機，對方在 7 公尺外不動。move(狀態)：這 0.1 秒要轉向哪裡、有沒有在走。
+ * 步伐長短、手機沒有對準走的方向、漏數和多數的步都是隨機的。回傳每次更新時的方向誤差。
+ */
+function wander(seed, seconds, move) {
+  const rnd = random(seed * 9973);
+  const noise = () => gaussian(rnd);
+  const stride = 0.5 + 0.25 * rnd();
+  const skew = 8 * noise();
+  const toward = 360 * rnd();
+  const target = [7 * Math.sin(rad(toward)), 7 * Math.cos(rad(toward))];
+  const me = { x: 0, y: 0, turn: 360 * rnd(), t: 0, found: null };
+  const start = me.turn;
+  const tracker = new Tracker();
+  const errors = [];
+  let walked = 0;
+  for (let i = 0; i < seconds * 10; i++) {
+    me.t = i / 10;
+    const { turn = me.turn, walk = false } = move(me, start);
+    const by = Math.max(-6, Math.min(6, norm180(turn - me.turn)));
+    me.turn += by + 0.3 * noise();
+    if (walk) {
+      me.x += 0.11 * Math.sin(rad(me.turn + skew));
+      me.y += 0.11 * Math.cos(rad(me.turn + skew));
+      walked += 0.11;
+      if (walked > stride) {
+        walked = 0;
+        if (rnd() > 0.1) tracker.step(me.turn);
+      }
+    } else if (Math.abs(by) > 3 && rnd() < 0.03) tracker.step(me.turn);
+    if (Math.hypot(target[0] - me.x, target[1] - me.y) < 1.5) return { errors, arrived: true };
+    if (i % 17 !== 16) continue;
+    if (rnd() < (walk ? 0.55 : 0.9)) {
+      const [px, py] = [me.x + 0.35 * Math.sin(rad(me.turn)), me.y + 0.35 * Math.cos(rad(me.turn))];
+      const late = rnd() < 0.07 ? 0.2 + 1.5 * rnd() : 0;
+      const meters = Math.hypot(target[0] - px, target[1] - py) + 0.07 * noise() + late;
+      tracker.add({ turn: me.turn, meters, blocked: false, at: me.t * 1000 });
+    }
+    const guess = tracker.estimate(me.t * 1000);
+    me.found = guess?.sure ? guess.turn : null;
+    if (me.found !== null) errors.push(Math.abs(norm180(me.found - (Math.atan2(target[0] - me.x, target[1] - me.y) * 180) / Math.PI)));
+  }
+  return { errors, arrived: false };
+}
+
+test("原地慢慢轉，就找得到方向", () => {
+  for (const seed of [1, 2, 3, 4]) {
+    const { errors } = wander(seed, 45, (me, start) => ({ turn: start + 15 * me.t }));
+    assert.ok(errors.length > 3, "沒有找到方向");
+    assert.ok(errors.filter((e) => e > 45).length <= errors.length * 0.1, `差了 ${errors.map(Math.round)}`);
+  }
+});
+
+test("亂走幾步之後跟著箭頭，走得到對方那裡", () => {
+  for (const seed of [1, 2, 3]) {
+    const { arrived } = wander(seed, 100, (me, start) => ({
+      turn: me.found ?? start + 100 * Math.floor(me.t / 6),
+      walk: me.t % 5 < 3.2,
+    }));
+    assert.ok(arrived);
+  }
+});
+
+test("站著不動時沒有線索，不給方向", () => {
+  for (const seed of [1, 2, 3]) assert.equal(wander(seed, 40, () => ({})).errors.length, 0);
+});
+
+test("數得出步數，拿著不動或慢慢轉時不會亂數", () => {
+  const count = (size) => {
+    const filter = new StepFilter();
+    let steps = 0;
+    for (let ms = 0; ms < 20_000; ms += 16) if (filter.push(size(ms / 1000), ms)) steps++;
+    return steps;
+  };
+  const rnd = random(5);
+  // 每秒 1.8 步，上下晃動約 2.5 m/s²
+  const walking = count((t) => 9.8 + 2.5 * Math.sin(2 * Math.PI * 1.8 * t) + 0.3 * gaussian(rnd));
+  assert.ok(Math.abs(walking - 36) <= 3, `數成 ${walking} 步`);
+  assert.equal(count((t) => 9.8 + 0.3 * Math.sin(2 * Math.PI * 0.4 * t) + 0.2 * gaussian(rnd)), 0);
+});
