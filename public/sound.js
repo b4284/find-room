@@ -6,6 +6,7 @@ import { CODE_BYTES, combine, distance, makeSignals, makeTrain, measureGap, path
 import { deriveCode, isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, ScreenAwake } from "./sensors.js";
 import { SoundAudio } from "./sound-audio.js";
+import { Circle, TurnSensor } from "./sound-turn.js";
 import { VERSION } from "./version.js";
 
 // 沒量到就自動再試，量到 5 次為止
@@ -46,6 +47,7 @@ function showProblem(title, text) {
 }
 
 const compass = new Compass(showCompass);
+const turnSensor = new TurnSensor(compass);
 
 /** 手機上緣朝向哪裡，0 是北。沒有指南針或被瀏覽器擋住時是 null */
 const heading = () => (compass.heading === null ? null : Math.round(compass.heading) % 360);
@@ -113,6 +115,9 @@ function startLab(audio, room) {
     measure(Number($("actual").value));
   };
   $("copy-report").onclick = copyReport;
+  const circle = new Circle(turnSensor, (entry) => note({ circle: circles, ...entry }));
+  let circles = 0; // 這是第幾圈
+  $("circle-go").onclick = turnAround;
 
   // ---- 連線 ----
 
@@ -186,7 +191,7 @@ function startLab(audio, room) {
     else if (body.kind === "turn") answer(from, body);
     else if (body.kind === "result") {
       if (body.id !== listening?.id) return;
-      record(cleanResult(body.result));
+      if (body.result) record(cleanResult(body.result)); // 轉一圈時，結果只留在轉的那一台
       if (body.last) finish();
     } else waiting.get(body.kind + body.id)?.(body);
   }
@@ -196,6 +201,7 @@ function startLab(audio, room) {
   async function measure(actual) {
     const [to] = peers.keys();
     if (busy || !to) return;
+    circle.hide();
     setBusy(true);
     let good = 0;
     for (let i = 1; i <= MAX_ROUNDS; i++) {
@@ -211,12 +217,29 @@ function startLab(audio, room) {
     finish();
   }
 
-  async function oneRound(to, id) {
+  /** 轉一圈，在每個方向各量一次。結果不放進距離的表格，只寫進紀錄 */
+  async function turnAround() {
+    const [to] = peers.keys();
+    $("circle-missing").hidden = circle.possible;
+    if (busy || !to || !circle.possible) return;
+    setBusy(true);
+    circles++;
+    $("status").textContent = "請保持安靜，手伸直，站在原地轉。";
+    let id;
+    await circle.run(
+      () => oneRound(to, (id = newRoomKey()), true),
+      (result) => note({ circle: circles, ...result, mine: result.mine && { ...result.mine, pose: "top" } }),
+    );
+    if (id) await tell(to, { kind: "result", id, last: true });
+    finish();
+  }
+
+  async function oneRound(to, id, circle = false) {
     try {
       const from = audio.now;
       const [own, other] = await signals(id);
       const ready = reply("listening", id);
-      await tell(to, { kind: "listen", id });
+      await tell(to, { kind: "listen", id, circle });
       await ready;
       await audio.play(makeTrain(audio.rate, own));
       const heard = reply("heard", id);
@@ -238,13 +261,13 @@ function startLab(audio, room) {
 
   // ---- 量測：另一台 ----
 
-  async function listen(from, { id }) {
+  async function listen(from, { id, circle }) {
     if (busy && !listening) return; // 自己正在發起量測
     setBusy(true);
-    $("status").textContent = "量測中。請保持安靜，不要移動。";
+    $("status").textContent = circle ? "對方正在轉一圈找方向。請保持安靜，不要移動這台。" : "量測中。請保持安靜，不要移動。";
     listening = { id, from: audio.now, signals: signals(id) };
     clearTimeout(listen.timer);
-    listen.timer = setTimeout(finish, 4 * REPLY_MS); // 對方中途離開時恢復
+    listen.timer = setTimeout(finish, (circle ? 10 : 4) * REPLY_MS); // 對方中途離開時恢復
     await listening.signals;
     await tell(from, { kind: "listening", id });
   }
@@ -268,7 +291,7 @@ function startLab(audio, room) {
 
   function setBusy(value) {
     busy = value;
-    $("go").disabled = busy || !connected || peers.size !== 1;
+    $("go").disabled = $("circle-go").disabled = busy || !connected || peers.size !== 1;
   }
 
   function finish() {
@@ -281,7 +304,7 @@ function startLab(audio, room) {
 
   function showStatus() {
     setBusy(busy);
-    const last = log.at(-1);
+    const last = log.findLast((r) => !r.circle);
     $("status").textContent = !connected
       ? "連線中…"
       : peers.size === 0
@@ -295,12 +318,17 @@ function startLab(audio, room) {
               : "兩台都準備好了。選實際距離，再按開始。";
   }
 
-  function record(result) {
-    log.push(result);
+  function note(entry) {
+    log.push(entry);
     $("results").hidden = false;
+  }
+
+  function record(result) {
+    note(result);
+    $("table").hidden = $("table-note").hidden = false;
     // 距離和拿法都相同的放在同一列
     const groups = new Map();
-    for (const r of log) {
+    for (const r of log.filter((r) => !r.circle)) {
       const key = `${String(r.actual).padStart(8)}|${r.mine?.pose}|${r.theirs?.pose}`;
       groups.set(key, [...(groups.get(key) ?? []), r]);
     }
@@ -340,6 +368,7 @@ function startLab(audio, room) {
     const text = [
       `聲音測距 ${VERSION} ${new Date().toISOString()}`,
       "mine 是發起量測的一台，theirs 是另一台。own／other 是收到自己／對方的聲音，level 是音量 dB，pose 是哪一面朝對方，heading 是指南針角度",
+      "circle 是第幾圈，turn 是手機轉到幾度（gyro 的起點不是北），direction 是算出的方向，aim 是瞄準對方時的角度，off 是兩者差幾度",
       `本機 ${deviceInfo(audio)}`,
       `對方 ${peer?.info ?? "已離線"}`,
       ...log.map((r) => JSON.stringify(r)),
