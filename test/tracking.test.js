@@ -23,6 +23,7 @@ function wander(seed, seconds, move) {
   const tracker = new Tracker();
   const errors = [];
   let walked = 0;
+  let late = 0;
   for (let i = 0; i < seconds * 10; i++) {
     me.t = i / 10;
     const { turn = me.turn, walk = false } = move(me, start);
@@ -38,10 +39,11 @@ function wander(seed, seconds, move) {
       }
     } else if (Math.abs(by) > 3 && rnd() < 0.03) tracker.step(me.turn);
     if (Math.hypot(target[0] - me.x, target[1] - me.y) < 1.5) return { errors, arrived: true };
-    if (i % 17 !== 16) continue;
+    if (i % 7 !== 6) continue; // 每 0.7 秒量一次
     if (rnd() < (walk ? 0.55 : 0.9)) {
       const [px, py] = [me.x + 0.35 * Math.sin(rad(me.turn)), me.y + 0.35 * Math.cos(rad(me.turn))];
-      const late = rnd() < 0.07 ? 0.2 + 1.5 * rnd() : 0;
+      // 相鄰兩次共用一段聲音，常常一起錯
+      if (rnd() > 0.5) late = rnd() < 0.07 ? 0.2 + 1.5 * rnd() : 0;
       const meters = Math.hypot(target[0] - px, target[1] - py) + 0.07 * noise() + late;
       tracker.add({ turn: me.turn, meters, blocked: false, at: me.t * 1000 });
     }

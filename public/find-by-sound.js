@@ -1,10 +1,10 @@
-// 主畫面的聲音定位：打開之後，兩支手機輪流發出短音，在背景一直量。量到新的距離、算出方向時，
+// 主畫面的聲音定位：打開之後，兩支手機不停輪流發出短音，在背景一直量。量到新的距離、算出方向時，
 // 才由 app.js 疊到原本的方向儀上。
 //
 //   尋找的人                 對方
 //   sound-ask       →       第一次會跳出詢問，同意過就不再問
 //                   ←       sound-yes 或 sound-no（why：refused、mic、busy）
-//   （用 SoundLink 一直量）
+//   （用 SoundLink 的 follow，不停輪流發聲）
 //   sound-end       ↔       任一方關掉
 import { norm180 } from "./geo.js";
 import { newRoomKey } from "./secure.js";
@@ -15,8 +15,8 @@ import { Tracker } from "./tracking.js";
 
 const ASK_MS = 45_000; // 等對方按同意
 const IDLE_MS = 30_000; // 這麼久沒有收到對方的量測，就關掉麥克風
-const LOST = 5; // 連續幾次沒有回應，就當作對方離開了
-const DEAF = 4; // 連續幾次量不到，就提醒
+const LOST_MS = 20_000; // 這麼久沒有回應，就當作對方離開了
+const DEAF = 6; // 連續幾次量不到，就提醒
 const FRESH_MS = 8000; // 量到的東西顯示多久
 const BESIDE_M = 1.5; // 這麼近時，走一步方向就差很多，不給箭頭
 const NOTE_MS = 10_000; // 結束的原因顯示多久
@@ -101,7 +101,7 @@ export class FindBySound {
     else if (body.kind === "sound-no" && body.id === s.id) this.#end(s, (REFUSED[body.why] ?? REFUSED.refused)(s.name));
     else if (body.kind === "sound-end" && body.id === s.id) this.#end(s, `${s.name}關掉了聲音`);
     else if (s.phase === "on") {
-      if (body.kind === "listen") this.#watch(s);
+      if (body.kind === "relay") this.#watch(s);
       s.link.receive(from, body);
     }
   }
@@ -156,17 +156,19 @@ export class FindBySound {
     clearTimeout(this.#timer);
     Object.assign(s, { phase: "on", tracker: new Tracker(), source: this.#turns.source, failed: 0, last: null, found: null });
     this.onChange();
-    let silent = 0;
+    let heard = Date.now();
     while (s === this.#now) {
-      const { id, at, ...r } = await s.link.measure(s.partner);
+      await s.link.follow(s.partner, ({ at, ...r }) => {
+        if (s !== this.#now) return;
+        if (r.error !== "no-reply") heard = Date.now();
+        this.#take(s, r, at);
+      });
       if (s !== this.#now) return;
-      silent = r.error === "no-reply" ? silent + 1 : 0;
-      if (silent >= LOST) {
+      if (Date.now() - heard > LOST_MS) {
         this.send(s.partner, { kind: "sound-end", id: s.id });
         return this.#end(s, `${s.name}沒有回應了`);
       }
-      this.#take(s, r, at);
-      if (r.error) await sleep(150);
+      await sleep(300); // 等空中的聲音過去再重新對時
     }
   }
 
@@ -176,7 +178,7 @@ export class FindBySound {
     s.source ??= this.#turns.source; // 感應器可能晚一點才有資料
     const turn = s.source && this.#turns.read(s.source, at);
     s.failed = r.error ? s.failed + 1 : 0;
-    if (!r.error && s.source) s.tracker.add({ turn, meters: r.meters, blocked: r.blocked, at: now });
+    if (!r.error && s.source) s.tracker.add({ turn, meters: r.meters, blocked: r.blocked, at });
     const guess = s.source ? s.tracker.estimate(now) : null;
     s.found = guess?.sure ? guess : null;
     s.hadFound ||= s.found !== null;

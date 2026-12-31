@@ -16,7 +16,7 @@ export function random(seed) {
 }
 export const gaussian = (rnd) => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
 
-function convolve(x, h) {
+export function convolve(x, h) {
   let size = 1;
   while (size < x.length + h.length) size *= 2;
   const fft = makeFft(size);
@@ -43,7 +43,7 @@ function pulse(h, rate, t, gain) {
  * 相距 meters 的兩點之間的回音。direct：直達聲的強弱，喇叭或麥克風背對時很弱。
  * wall：中間隔著東西，聲音要繞過去，在大約 20 毫秒內慢慢變大（照 8 公尺實測的樣子）
  */
-function room(rnd, rate, meters, direct, wall) {
+export function room(rnd, rate, meters, direct, wall) {
   const h = new Float64Array(Math.round(rate * 0.5));
   pulse(h, rate, meters / SPEED, direct / meters);
   for (let i = 0; i < 80; i++) {
@@ -84,7 +84,7 @@ function walking(rnd, rate, sound, meters, direct, speed) {
 }
 
 /** 喇叭的共振。同一個喇叭在兩份錄音裡的延遲相同，會互相抵消 */
-function device(rnd, rate) {
+export function device(rnd, rate) {
   const h = new Float64Array(200);
   h[0] = 1;
   for (let k = 0; k < 3; k++) {
