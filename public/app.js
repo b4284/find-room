@@ -1,5 +1,6 @@
 import { Beacon } from "./beacon.js";
 import { Connection } from "./connection.js";
+import { FindByCamera } from "./find-by-camera.js";
 import { FindBySound } from "./find-by-sound.js";
 import { addDirection, addSound, describeAge, describeDirection, describeDistance, formatMeters, FRESH_MS, POOR_ACC, relate } from "./geo.js";
 import { setupInvite } from "./invite.js";
@@ -21,6 +22,8 @@ const soundWith = (peer) => SOUND_BETWEEN_WEB || peer.app;
 const APP_LISTENS = true;
 const canSound = APP_LISTENS ? FindBySound.canCall : FindBySound.supported;
 const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
+const WATCHED_MS = 8000; // 鏡頭每 3 秒對時一次，這麼久沒有就當作沒在看了
+const CALL_RENEW_MS = 12_000; // 用鏡頭找的時候，對方 30 秒會自動停，所以要一直續
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
 const $ = (id) => document.getElementById(id);
@@ -106,6 +109,7 @@ function startRoom(name, opening) {
   let sentAt = 0;
   let connection;
   let calledAt = 0; // 上次被別人叫是什麼時候
+  let watchedAt = 0; // 上次有鏡頭來對時是什麼時候
   let call = null; // 我最近請誰發光：{ id, at, answered }
 
   // 指南針要最先呼叫：iPhone 只接受點擊當下的請求
@@ -115,8 +119,17 @@ function startRoom(name, opening) {
     sendPosition();
     scheduleRender();
   });
-  const beacon = new Beacon(() => sendState());
+  const beacon = new Beacon((active) => {
+    // 剛按停止時，可能還有一則續發的呼叫在路上，不要又閃起來
+    if (!active) calledAt = Date.now();
+    sendState();
+  });
   beacon.prepare();
+  const camera = new FindByCamera({
+    again: () => callPeer(camera.id),
+    tick: (t) => sendMessage(camera.id, { kind: "tick", t }),
+    closed: cameraClosed,
+  });
   const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop(), onChange: scheduleRender, ultra: localStorage.getItem("ultra") !== "off" });
   bySound.prepare();
   const awake = new ScreenAwake();
@@ -180,6 +193,20 @@ function startRoom(name, opening) {
     const msg = sender && (await room.openMessage(data, from));
     if (!msg || !(msg.seq > (sender.msgSeq ?? 0))) return;
     sender.msgSeq = msg.seq;
+    // 對方的鏡頭要知道節奏走到哪。原樣送回 t，對方就能算出來回花了多久
+    if (msg.kind === "tick") {
+      if (!beacon.active || !Number.isFinite(msg.t)) return;
+      watchedAt = Date.now();
+      return sendMessage(from, { kind: "tock", t: msg.t, passed: beacon.passed });
+    }
+    if (msg.kind === "tock") {
+      if (from === camera.id) camera.tock(msg);
+      return;
+    }
+    // 有人正用鏡頭看著這支手機閃。app 自動要求發聲會把閃光停掉，先不要
+    if (msg.kind === "sound-ask" && msg.auto === true && beacon.active && Date.now() - watchedAt < WATCHED_MS) {
+      return sendMessage(from, { kind: "sound-no", id: String(msg.id), why: "busy" });
+    }
     // 已經走到附近，改用看的
     if (msg.kind === "call") bySound.rest();
     // 用聲音找的時候不發光發聲，兩種聲音會互相干擾
@@ -192,7 +219,8 @@ function startRoom(name, opening) {
     } else if (msg.kind === "call") {
       // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
       const now = Date.now();
-      if (document.visibilityState !== "visible" || now - calledAt < CALL_AGAIN_MIN_MS) return;
+      // 正在用鏡頭找人時也不亮，會蓋住畫面，也會搶走鏡頭
+      if (document.visibilityState !== "visible" || camera.id || now - calledAt < CALL_AGAIN_MIN_MS) return;
       calledAt = now;
       beacon.start(`${sender.name}在找你`, "called");
     }
@@ -239,6 +267,8 @@ function startRoom(name, opening) {
       name,
       away: document.visibilityState !== "visible",
       beacon: beacon.active,
+      flashCode: true,
+      steady: matchMedia("(prefers-reduced-motion: reduce)").matches,
       soundOk: canSound,
       pos: fix && { lat: fix.lat, lng: fix.lng, acc: fix.acc, age: Math.max(0, now - fix.at) },
     };
@@ -272,6 +302,7 @@ function startRoom(name, opening) {
     const now = Date.now();
     if (document.visibilityState === "visible") locator.tick(now);
     sendPosition();
+    if (camera.id && peers.get(camera.id)?.beacon && now - (call?.at ?? 0) > CALL_RENEW_MS) callPeer(camera.id);
     for (const [id, p] of peers) {
       if (p.online || now - Math.max(p.pos?.at ?? 0, p.seenAt) < FORGET_MS) continue;
       peers.delete(id);
@@ -284,6 +315,7 @@ function startRoom(name, opening) {
     if (fatal || !connection) return;
     sendState();
     if (document.visibilityState !== "visible") {
+      camera.close();
       bySound.stop(); // 瀏覽器會暫停錄音，量不到了
       return beacon.stop();
     }
@@ -297,6 +329,7 @@ function startRoom(name, opening) {
 
   $("leave").onclick = () => {
     clearInterval(ticker);
+    camera.close();
     beacon.stop();
     bySound.stop();
     connection?.send({ t: "leave" });
@@ -313,9 +346,26 @@ function startRoom(name, opening) {
   $("call").onclick = () => {
     const { id } = $("call").dataset;
     if (peers.get(id)?.beacon === "called") return sendMessage(id, { kind: "hush" });
-    if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: false };
-    scheduleRender();
+    callPeer(id);
   };
+  $("by-camera").onclick = () => {
+    const p = peers.get($("by-camera").dataset.id);
+    if (!p) return;
+    beacon.stop();
+    camera.open(p.id, p.name);
+    callPeer(p.id);
+  };
+
+  function callPeer(id) {
+    if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: Boolean(peers.get(id)?.beacon) };
+    scheduleRender();
+  }
+
+  /** 不找了，就讓對方的手機也停下來。對方自己開的不要動 */
+  function cameraClosed(id) {
+    if (peers.get(id)?.beacon === "called") sendMessage(id, { kind: "hush" });
+    scheduleRender();
+  }
 
   $("by-sound").onclick = () => {
     const p = peers.get($("by-sound").dataset.id);
@@ -396,6 +446,20 @@ function startRoom(name, opening) {
     renderTarget(target, items.length, heading, now);
     drawRadar(items.filter((i) => i.rel), heading, pick);
     renderPeople(items, heading, now);
+    if (camera.id) renderCamera(now);
+  }
+
+  function renderCamera(now) {
+    const p = peers.get(camera.id);
+    const waiting = !call?.answered && now - (call?.at ?? 0) < CALL_WAIT_MS;
+    camera.update({
+      flashing: Boolean(p?.beacon),
+      steady: Boolean(p?.steady),
+      waiting,
+      reachable: connected && Boolean(p?.online) && !p.away,
+      // 房間裡還有別人也在發光。沒有對時就分不出是誰
+      others: [...peers.values()].some((o) => o.id !== camera.id && o.beacon),
+    });
   }
 
   function status(p, now, withAcc = p.pos?.acc > POOR_ACC) {
@@ -450,6 +514,8 @@ function startRoom(name, opening) {
   /** 「請對方發光」和「請對方停止」共用的按鈕。對方關著螢幕時收不到，就不顯示 */
   function renderCall(p, now) {
     const button = $("call");
+    $("by-camera").hidden = !p || !p.online || p.away || !connected || !p.flashCode || !FindByCamera.supported;
+    if (p) $("by-camera").dataset.id = p.id;
     button.hidden = !p || !p.online || p.away || !connected;
     if (button.hidden) return;
     button.dataset.id = p.id;

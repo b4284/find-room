@@ -1,14 +1,15 @@
 // 「我在這裡」：螢幕閃爍、發出聲音、背面 LED 一起亮，讓附近的人用眼睛和耳朵找到你。
 
+import { CHIP_MS, litAt } from "./flash-code.js";
+
 const $ = (id) => document.getElementById(id);
-// 每 0.5 秒切換一次，等於每秒閃 1 次。每秒超過 3 次可能誘發癲癇，不要調快
-const HALF_MS = 500;
 const STOP_AFTER_MS = 30_000;
 
 /** 背面 LED。網頁只能透過相機開燈，所以需要相機權限；畫面不會顯示、儲存或傳送。 */
 class Torch {
   #track = null;
   #session = 0;
+  #want = false;
   #busy = false;
 
   get on() {
@@ -55,13 +56,19 @@ class Torch {
     return null;
   }
 
+  /** 開關一次要花一點時間。還沒做完又要換時，做完馬上補上，節奏才不會亂 */
   async set(lit) {
+    this.#want = lit;
     if (!this.#track || this.#busy) return;
     this.#busy = true;
-    try {
-      await this.#track.applyConstraints({ advanced: [{ torch: lit }] });
-    } catch {
-      // 這一下沒亮就算了，下一次再試
+    let now = null;
+    while (this.#track && now !== this.#want) {
+      now = this.#want;
+      try {
+        await this.#track.applyConstraints({ advanced: [{ torch: now }] });
+      } catch {
+        // 這一下沒亮就算了，下一次再試
+      }
     }
     this.#busy = false;
   }
@@ -78,6 +85,8 @@ export class Beacon {
   #torch = new Torch();
   #audio = null;
   #timer = null;
+  #until = 0;
+  #began = 0;
 
   /** onChange(active)：開始或停止時通知 */
   constructor(onChange) {
@@ -98,8 +107,14 @@ export class Beacon {
     this.#audio.resume().catch(() => {});
   }
 
+  /** 節奏已經走了幾毫秒 */
+  get passed() {
+    return performance.now() - this.#began;
+  }
+
   start(title, by) {
     $("beacon-title").textContent = title;
+    this.#until = Date.now() + STOP_AFTER_MS; // 已經在發光時，再叫一次就會延長
     if (this.active) return;
     this.active = by;
     this.prepare();
@@ -107,10 +122,14 @@ export class Beacon {
     $("beacon-led").hidden = false;
     $("beacon").showModal();
 
-    const until = Date.now() + STOP_AFTER_MS;
+    this.#began = performance.now();
     let lit = false;
     const beat = () => {
-      if (Date.now() > until) return this.stop();
+      if (Date.now() > this.#until) return this.stop();
+      // 每次都對準開始的時間，計時器慢了也不會越差越多
+      const passed = this.passed;
+      this.#timer = setTimeout(beat, CHIP_MS - (passed % CHIP_MS) + 1);
+      if (litAt(passed) === lit) return;
       lit = !lit;
       $("beacon").classList.toggle("lit", lit);
       this.#torch.set(lit);
@@ -120,7 +139,6 @@ export class Beacon {
       }
     };
     beat();
-    this.#timer = setInterval(beat, HALF_MS);
     this.onChange(by);
     this.#openTorchIfAllowed();
   }
@@ -128,7 +146,7 @@ export class Beacon {
   stop() {
     if (!this.active) return;
     this.active = false;
-    clearInterval(this.#timer);
+    clearTimeout(this.#timer);
     this.#torch.close();
     navigator.vibrate?.(0);
     $("beacon").close();
