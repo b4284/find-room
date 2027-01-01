@@ -7,6 +7,7 @@ const toBase64 = (bytes) => btoa(String.fromCharCode(...bytes));
 const fromBase64 = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 
 export const isRoomKey = (text) => KEY.test(text);
+const keyBytes = (roomKey) => fromBase64(roomKey.replaceAll("-", "+").replaceAll("_", "/"));
 
 export function newRoomKey() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -18,6 +19,13 @@ const sha256 = async (text) => hex(await crypto.subtle.digest("SHA-256", utf8.en
 
 /** 和伺服器用同一個算法，由 memberKey 得到公開的 id */
 export const publicId = async (memberKey) => (await sha256(memberKey)).slice(0, 16);
+
+/** 由房間金鑰和用途算出 length 個 byte 的隨機碼。知道金鑰的人算出來都一樣，外人猜不到 */
+export async function deriveCode(roomKey, purpose, length) {
+  const base = await crypto.subtle.importKey("raw", keyBytes(roomKey), "HKDF", false, ["deriveBits"]);
+  const params = { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: utf8.encode(purpose) };
+  return new Uint8Array(await crypto.subtle.deriveBits(params, base, length * 8));
+}
 
 export class SecureRoom {
   #aes;
@@ -32,8 +40,7 @@ export class SecureRoom {
     room.code = code;
     room.memberKey = await sha256(`${deviceKey}:${code}`);
     room.id = await publicId(room.memberKey);
-    const raw = fromBase64(roomKey.replaceAll("-", "+").replaceAll("_", "/"));
-    const base = await crypto.subtle.importKey("raw", raw, "HKDF", false, ["deriveKey"]);
+    const base = await crypto.subtle.importKey("raw", keyBytes(roomKey), "HKDF", false, ["deriveKey"]);
     room.#aes = await crypto.subtle.deriveKey(
       { name: "HKDF", hash: "SHA-256", salt: utf8.encode(code), info: utf8.encode("find-room v2") },
       base,

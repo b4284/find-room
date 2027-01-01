@@ -25,6 +25,8 @@ export function cleanState(raw) {
     flashCode: raw?.flashCode === true, // 發光時照著 flash-code.js 的節奏，鏡頭才認得出來
     steady: raw?.steady === true, // 設定了減少動態效果，螢幕不會閃
     beacon: ["self", "called"].includes(raw?.beacon) ? raw.beacon : false,
+    soundOk: raw?.soundOk === true, // 按「用聲音找」時，能不能回應
+    app: raw?.app === true, // Android app 才會送，網頁不送
     pos: cleanPos(raw?.pos),
   };
 }
