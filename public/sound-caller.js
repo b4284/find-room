@@ -87,6 +87,11 @@ export class SoundCaller {
     return this.#playing;
   }
 
+  /** 正在放第幾段，有小數。沒有真的在放時是 null */
+  get beat() {
+    return this.#playing === "on" ? (this.#ctx.currentTime - this.#run.start) / SLOT_S : null;
+  }
+
   #check() {
     const was = this.#playing;
     const { state, currentTime: now } = this.#ctx;

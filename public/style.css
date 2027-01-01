@@ -73,6 +73,7 @@ header > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap
 .north { fill: var(--muted); font-size: 15px; font-weight: 700; text-anchor: middle; }
 .me { fill: var(--ink); }
 .blur { fill: var(--c); fill-opacity: .16; stroke: var(--c); stroke-opacity: .5; }
+.sonar { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 1 1; pointer-events: none; }
 .pointer { fill: none; stroke: var(--c); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
 .wedge { fill: var(--c); fill-opacity: .22; stroke: none; }
 .dot { cursor: pointer; }

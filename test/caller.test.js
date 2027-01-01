@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeTrain, V1 } from "../public/ranging.js";
 import { BANDS, signalAt } from "../public/sound-caller.js";
+import { waves } from "../public/sonar.js";
 
 const RATE = 48000;
 const KEY = "AAECAwQFBgcICQoLDA0ODw"; // 00 01 02 … 0f
@@ -35,4 +36,12 @@ test("高頻只有 15–19 kHz，沒有漏到聽得到的頻段", async () => {
   const high = makeTrain(RATE, signal, BANDS.ultra);
   assert.ok(level(high, 15_500, 18_500) - level(high, 1000, 13_000) > 40);
   assert.deepEqual(makeTrain(RATE, signal, V1), makeTrain(RATE, signal));
+});
+
+test("聲納波：每兩段出一圈，四段走到外圈", () => {
+  assert.deepEqual(waves(0), [0]);
+  assert.deepEqual(waves(1), [0.25]);
+  assert.deepEqual(waves(3), [0.25, 0.75]);
+  assert.deepEqual(waves(4), [0, 0.5]);
+  assert.deepEqual(waves(-0.1), []);
 });
