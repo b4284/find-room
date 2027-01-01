@@ -40,7 +40,7 @@
     <input id="name" autocomplete="nickname" maxlength="16" placeholder="讓大家認得你" required>
     <button class="primary">進入房間並分享位置</button>
   </form>
-  <p class="fine">接下來手機會詢問定位權限，iPhone 還會詢問動作與方向，請都按「允許」。名字和位置會先加密，只有拿到這個房間連結的人看得到，伺服器也解不開。</p>
+  <p class="fine">接下來手機會詢問定位權限，iPhone 還會詢問動作與方向，請都按「允許」。用 app 的人靠近時，這支手機會自動發出幾乎聽不到的聲音，讓他找到你，進去後可以關掉。名字和位置會先加密，只有拿到這個房間連結的人看得到，伺服器也解不開。</p>
 </main>
 
 <main id="room" hidden>
@@ -79,7 +79,10 @@
 
   <ul id="people"></ul>
   <button id="sound-log" class="quiet" hidden>複製聲音紀錄（回報問題用）</button>
-  <button id="band" class="quiet" hidden></button>
+  <div id="ultra-box" hidden>
+    <label><input id="ultra" type="checkbox" role="switch" aria-describedby="ultra-note"> 靠近時自動發出高頻聲音</label>
+    <p id="ultra-note" class="fine"></p>
+  </div>
   <button id="here">我在這裡（讓這支手機發光發聲）</button>
 
   <dialog id="beacon" aria-labelledby="beacon-title">

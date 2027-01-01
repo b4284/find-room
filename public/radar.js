@@ -85,7 +85,7 @@ export function drawRadar(items, heading, onPick) {
       d = `M${C} ${C} L${xy(at(angle - rel.spread, R))} A${R} ${R} 0 ${big} 1 ${xy(at(angle + rel.spread, R))} Z`;
     }
     m.pointer.setAttribute("d", d);
-    m.pointer.setAttribute("class", cls + stale);
+    m.pointer.setAttribute("class", cls + (rel.old ? " stale" : stale));
     m.pointer.style.setProperty("--c", color);
 
     m.dot.setAttribute("transform", `translate(${x.toFixed(1)} ${y.toFixed(1)})`);

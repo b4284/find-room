@@ -72,6 +72,27 @@ export function addSound(gps, sound, heading) {
   return { ...base, mode: "ring", spread: 180, radius: 0, bearing: 0 };
 }
 
+/** 別支手機傳來的方向。格式不對就是 null */
+export function cleanDirection({ bearing, err, age }) {
+  if (![bearing, err, age].every(Number.isFinite) || err < 0 || err > 180 || age < 0) return null;
+  return { bearing: norm360(bearing), error: err, age };
+}
+
+const COMPASS_ERROR = 15; // 手機指南針平常的誤差，這台的要自己算進去
+const DIRECTION_FRESH_MS = 10_000;
+
+/**
+ * 把 app 聽出來的方向疊上去。direction：{ bearing, error, age }，從我這裡看過去、以北方為準。
+ * 它經過兩支手機的指南針，所以一律畫成扇形。距離仍然是 GPS 的，GPS 的方向比較準時就不用它。
+ * old：方向是一陣子以前的，fresh 仍然是指 GPS 的位置。
+ */
+export function addDirection(rel, direction) {
+  if (!rel || rel.sound || !direction) return rel;
+  const spread = Math.hypot(direction.error, COMPASS_ERROR);
+  if (spread > 90 || (rel.mode !== "near" && rel.fresh && rel.spread <= spread)) return rel;
+  return { ...rel, mode: "sector", spread, bearing: direction.bearing, heard: true, old: direction.age >= DIRECTION_FRESH_MS };
+}
+
 /** 剛拿到精準定位後，忽略緊接著來的粗略定位（例如只靠基地台） */
 export function acceptFix(old, next) {
   if (!old) return true;
@@ -109,7 +130,7 @@ export function formatMeters(m) {
 }
 
 export function describeDistance(r) {
-  if (r.mode === "near") return `${formatMeters(r.dist + r.radius)}內`;
+  if (r.mode === "near" || (r.heard && r.radius >= r.dist)) return `${formatMeters(r.dist + r.radius)}內`;
   if (r.mode === "arrow" || r.mode === "ring" || r.sound) return `約 ${formatMeters(r.dist)}`;
   const from = formatMeters(r.dist - r.radius);
   const to = formatMeters(r.dist + r.radius);

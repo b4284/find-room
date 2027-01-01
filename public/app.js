@@ -1,7 +1,7 @@
 import { Beacon } from "./beacon.js";
 import { Connection } from "./connection.js";
 import { FindBySound } from "./find-by-sound.js";
-import { addSound, describeAge, describeDirection, describeDistance, formatMeters, FRESH_MS, POOR_ACC, relate } from "./geo.js";
+import { addDirection, addSound, describeAge, describeDirection, describeDistance, formatMeters, FRESH_MS, POOR_ACC, relate } from "./geo.js";
 import { setupInvite } from "./invite.js";
 import { cleanState, newRoomCode, ROOM_CODE } from "./protocol.js";
 import { drawRadar } from "./radar.js";
@@ -117,7 +117,7 @@ function startRoom(name, opening) {
   });
   const beacon = new Beacon(() => sendState());
   beacon.prepare();
-  const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop(), onChange: scheduleRender });
+  const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop(), onChange: scheduleRender, ultra: localStorage.getItem("ultra") !== "off" });
   bySound.prepare();
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
@@ -333,18 +333,23 @@ function startRoom(name, opening) {
     setTimeout(() => ($("sound-log").textContent = "複製聲音紀錄（回報問題用）"), 2000);
   };
 
-  // 實測比較用，一般人不會看到：在房間裡連點 5 下版本號才出現，重新整理就恢復
-  let taps = 0;
-  $("version").onclick = () => {
-    if (++taps >= 5) $("band").hidden = false;
+  // 預設開著，關掉會記住
+  $("ultra-box").hidden = !canSound;
+  $("ultra").checked = bySound.ultra;
+  const explainUltra = () => {
+    $("ultra-note").textContent = !bySound.ultra
+      ? "已關閉。對方的 app 要用聲音找你時，會改用聽得到的聲音，每次都先問你。"
+      : bySound.canUltra
+        ? "用 app 的人走到你附近約 50 公尺時，這支手機會自動發聲，讓他找到你。多數大人幾乎聽不到，有些年輕人和寵物聽得到。"
+        : "這支手機現在發不出高頻，可能是接著藍牙耳機。對方要用聲音找你時，會改用聽得到的聲音，每次都先問你。";
   };
-  const showBand = () => ($("band").textContent = `測試：發聲用 ${bySound.ultra ? "15–19" : "2–10"} kHz，按一下切換`);
-  $("band").onclick = () => {
-    if (!bySound.canUltra) return void ($("band").textContent = "這台裝置現在發不出 15–19 kHz（接著藍牙耳機時可能會這樣）");
-    bySound.ultra = !bySound.ultra;
-    showBand();
+  $("ultra").onchange = () => {
+    bySound.ultra = $("ultra").checked;
+    localStorage.setItem("ultra", bySound.ultra ? "on" : "off");
+    explainUltra();
+    scheduleRender();
   };
-  showBand();
+  explainUltra();
 
   // ---- 畫面 ----
 
@@ -371,12 +376,13 @@ function startRoom(name, opening) {
       const gps = fix && p.pos ? relate(fix, p.pos, now) : null;
       const sound = bySound.view(p.id, now);
       const heard = sound !== null && sound.meters !== null;
+      const rel = addDirection(addSound(gps, sound, heading), bySound.direction(p.id, now));
       return {
         ...p,
         letter: [...p.name][0],
         gps,
         sound,
-        rel: addSound(gps, sound, heading),
+        rel,
         stale: !heard && (!p.pos || now - p.pos.at >= FRESH_MS),
       };
     });
@@ -433,8 +439,10 @@ function startRoom(name, opening) {
     button.setAttribute("aria-pressed", on);
     const oneWay = APP_LISTENS && p?.app;
     button.textContent = on ? "關掉聲音" : oneWay ? `發出聲音，讓${p.name}找到你` : "用聲音找（15 公尺內）";
-    $("sound-status").hidden = !p?.sound;
-    const text = p?.sound?.text ?? "";
+    const text = p?.rel?.heard
+      ? `${p.name}的 app 聽到你的聲音，傳來的方向。左右可能差 ${Math.round(p.rel.spread)} 度${p.rel.old ? "，是一陣子以前的" : ""}`
+      : (p?.sound?.text ?? "");
+    $("sound-status").hidden = !text;
     if ($("sound-status").textContent !== text) $("sound-status").textContent = text;
     $("sound-log").hidden = !bySound.log.length;
   }
@@ -528,7 +536,10 @@ function startRoom(name, opening) {
       list.push(["連線中斷，正在重新連線。畫面上的位置不會更新。"]);
     }
     if (bySound.helping) {
-      list.push([`${bySound.helping}正在用聲音找你。請站著不要動，音量調到最大。`, "關掉聲音", () => bySound.stop()]);
+      const what = bySound.silent
+        ? `${bySound.helping}靠近了。這支手機正在發出幾乎聽不到的聲音，讓${bySound.helping}找到你。請把音量調到最大，戴著耳機請先拿掉。`
+        : `${bySound.helping}正在用聲音找你。請站著不要動，音量調到最大。`;
+      list.push([what, "停止", () => bySound.mute()]);
     }
     if (locked.size) {
       list.push([`有 ${locked.size} 個人用不同的金鑰進來，你們看不到彼此。請讓對方重新掃描 QR code。`]);

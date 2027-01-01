@@ -118,3 +118,23 @@ test("聲音的距離和方向疊到 GPS 上", () => {
   const blind = g.addSound(null, { meters: 4.2, angle: -90, error: 20 }, null);
   assert.equal(g.describeDirection(blind, null), "左邊");
 });
+
+test("app 傳來的方向畫成扇形，距離照舊是 GPS 的", () => {
+  const close = g.relate(at(25, 121, 15, NOW), at(25 + 20 * M, 121, 15, NOW), NOW);
+  assert.equal(close.mode, "near");
+  const r = g.addDirection(close, { bearing: 90, error: 20, age: 2000 });
+  assert.equal(r.mode, "sector");
+  assert.equal(r.bearing, 90);
+  near(r.spread, 25, 0.01);
+  assert.equal(r.old, false);
+  assert.equal(g.describeDirection(r, 0), "大約右邊");
+  assert.equal(g.describeDistance(r), g.describeDistance(close));
+  assert.equal(g.addDirection(close, { bearing: 90, error: 20, age: 12_000 }).old, true);
+});
+
+test("GPS 的方向比較準，或沒有資料時，不用 app 傳來的方向", () => {
+  const far = g.relate(at(25, 121, 5, NOW), at(25 + 100 * M, 121, 5, NOW), NOW);
+  assert.equal(g.addDirection(far, { bearing: 90, error: 20, age: 0 }), far);
+  assert.equal(g.addDirection(null, { bearing: 90, error: 20, age: 0 }), null);
+  assert.equal(g.addDirection(far, null), far);
+});

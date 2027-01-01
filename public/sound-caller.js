@@ -11,6 +11,7 @@ import { SLOT_S } from "./sound-relay.js";
 export const BANDS = { v1: V1, ultra: { low: 15_000, high: 19_000, fade: 0.008 } };
 const ULTRA_RATE = 44_100; // 取樣率比這低，就發不出 19 kHz
 const START_S = 0.15; // 收到訊息多久後開始發第 0 段
+const FADE_S = 3;
 const READY_MS = 1000; // 這麼久還不能發聲，就是瀏覽器不准
 /** 一次最多往後排幾段，約 32 秒。app 斷線時就會自己停 */
 export const MOST_SLOTS = 48;
@@ -25,6 +26,7 @@ const Audio = globalThis.AudioContext ?? globalThis.webkitAudioContext;
 export class SoundCaller {
   static supported = Boolean(Audio);
   #ctx = null;
+  #volume = null;
   #run = null; // 正在發的那一次：{ id, band, start, next: 接下來排第幾段, limit, filling, sources: 排好還沒放完的 }
 
   /** onChange()：開始或停止發聲 */
@@ -53,6 +55,19 @@ export class SoundCaller {
   /** 這台發不發得出 15–19 kHz */
   get canUltra() {
     return this.#ctx !== null && this.#ctx.sampleRate >= ULTRA_RATE;
+  }
+
+  /** 從現在開始的音量。gentle：沒有人按就開始時慢慢變大，對方可能正戴著耳機 */
+  fade(gentle = false) {
+    if (!this.#volume) {
+      this.#volume = this.#ctx.createGain();
+      this.#volume.connect(this.#ctx.destination);
+    }
+    const { gain } = this.#volume;
+    const now = this.#ctx.currentTime;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(gentle ? 0.05 : 1, now);
+    if (gentle) gain.exponentialRampToValueAtTime(1, now + FADE_S);
   }
 
   /** 有沒有正在發聲 */
@@ -91,7 +106,7 @@ export class SoundCaller {
     buffer.copyToChannel(train, 0);
     const source = this.#ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.#ctx.destination);
+    source.connect(this.#volume ?? this.#ctx.destination);
     source.onended = () => {
       run.sources.delete(source);
       if (run === this.#run && !this.sounding) this.onChange();
