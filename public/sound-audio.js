@@ -1,3 +1,5 @@
+import { whilePrompting } from "./prompting.js";
+
 export const canUseSound = Boolean(globalThis.AudioWorkletNode && globalThis.navigator?.mediaDevices?.getUserMedia);
 
 /** 麥克風打不開的原因 */
@@ -18,9 +20,12 @@ export class SoundAudio {
     this.ctx = new AudioContext({ latencyHint: "interactive" });
     const resumed = this.ctx.resume();
     // 通話用的處理會把測距的聲音當成雜音或回音消掉，全部關閉
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
-    });
+    const stream = await whilePrompting(
+      navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
+      }),
+      "microphone",
+    );
     this.track = stream.getAudioTracks()[0];
     // 等待允許的期間已經取消
     if (this.closed) return this.track.stop();

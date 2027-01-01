@@ -89,7 +89,7 @@ test("擋掉不合理的位置和狀態", () => {
   assert.equal(cleanPos({ lat: "25", lng: 0, acc: 1, age: 0 }), null);
   assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: 3000 }).age, 3000);
   assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: -5 }).age, 0);
-  assert.deepEqual(cleanState(null), { seq: 0, name: "訪客", away: false, beacon: false, soundOk: false, app: false, pos: null });
+  assert.deepEqual(cleanState(null), { seq: 0, name: "訪客", away: false, flashCode: false, steady: false, beacon: false, soundOk: false, app: false, pos: null });
   assert.equal(cleanState({ app: true }).app, true);
   assert.equal(cleanState({ app: "yes" }).app, false);
   assert.equal(cleanState({ beacon: "x" }).beacon, false);

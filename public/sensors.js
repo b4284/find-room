@@ -1,4 +1,5 @@
 import { acceptFix, headingFromOrientation, norm180, norm360 } from "./geo.js";
+import { whilePrompting } from "./prompting.js";
 
 const POLL_AFTER_MS = 6000;
 
@@ -10,9 +11,11 @@ export class Locator {
   #stopped = false;
   #polling = false;
   #askedAt = 0;
+  #answered;
 
   constructor(onChange) {
     this.onChange = onChange;
+    whilePrompting(new Promise((ok) => (this.#answered = ok)), "geolocation");
     this.restart();
   }
 
@@ -55,6 +58,7 @@ export class Locator {
   }
 
   #ok = ({ coords, timestamp }) => {
+    this.#answered();
     if (this.#stopped) return;
     const now = Date.now();
     const age = now - timestamp;
@@ -71,6 +75,7 @@ export class Locator {
   };
 
   #fail = (e) => {
+    this.#answered();
     if (this.#stopped) return;
     if (e.code === e.PERMISSION_DENIED) this.error = "denied";
     else if (!this.fix) this.error = "unavailable";
@@ -114,7 +119,7 @@ export class Compass {
     if (!ask) return;
     try {
       // true：連同磁力計一起要求，才有絕對方位（Safari 會忽略這個參數）
-      this.denied = (await ask.call(DeviceOrientationEvent, true)) !== "granted";
+      this.denied = (await whilePrompting(ask.call(DeviceOrientationEvent, true), "magnetometer")) !== "granted";
     } catch {
       this.denied = true;
     }

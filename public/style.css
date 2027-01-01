@@ -107,6 +107,23 @@ dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
 /* 要求減少動態效果的人：持續亮著，不閃 */
 @media (prefers-reduced-motion: reduce) { #beacon { background: #ffe83d; } }
 
+#by-camera { margin-top: 10px; }
+#camera { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; background: #000; color: #fff; }
+#camera > div { min-height: 100%; align-content: center; padding: max(12px, env(safe-area-inset-top)) 16px max(12px, env(safe-area-inset-bottom)); }
+#camera h2 { overflow-wrap: anywhere; }
+#camera .fine { color: #b9c4bd; }
+#camera button:not(.primary) { background: none; border-color: #6b776f; }
+/* 整個畫面都要看得到，不裁切：找到的位置可能就在邊上 */
+#camera-view { position: relative; overflow: hidden; margin: 0 auto; max-width: 100%; max-height: 62dvh; aspect-ratio: 3 / 4; background: #111; border-radius: 10px; }
+#camera-video { display: block; width: 100%; height: 100%; }
+#camera-status { min-height: 3em; font-size: 20px; font-weight: 600; }
+#camera-mark { position: absolute; width: 84px; height: 84px; margin: -42px; border: 5px solid #ffe83d; border-radius: 50%; box-shadow: 0 0 0 3px #000, inset 0 0 0 3px #000; }
+#camera-mark.maybe { border-width: 3px; border-style: dashed; }
+#camera-mark.faint { border-style: dashed; opacity: .7; }
+#camera #camera-log { border: 0; color: #b9c4bd; font-size: 15px; }
+#camera-arrow { position: absolute; left: 50%; top: 50%; width: 110px; height: 110px; margin: -55px; }
+#camera-arrow path { fill: #ffe83d; stroke: #000; stroke-width: 5; stroke-linejoin: round; }
+
 #sound-status { color: var(--accent); font-weight: 600; }
 #by-sound { margin-top: 10px; }
 #by-sound[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
