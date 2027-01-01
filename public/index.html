@@ -35,6 +35,7 @@
 
 <main id="join" class="card" hidden>
   <h1>房間 <span class="room-code"></span></h1>
+  <p id="closed" role="status" hidden></p>
   <form id="join-form">
     <label for="name">你的名字</label>
     <input id="name" autocomplete="nickname" maxlength="16" placeholder="讓大家認得你" required>
@@ -85,6 +86,15 @@
       <button id="beacon-led">一起開背面的燈</button>
       <p id="beacon-note" class="fine" role="status"></p>
       <button id="beacon-stop" class="primary">停止</button>
+    </div>
+  </dialog>
+
+  <dialog id="stop-prompt" aria-labelledby="stop-title">
+    <div>
+      <h2 id="stop-title">是否關閉位置分享？</h2>
+      <p>你剛才關了螢幕或切到別的 App，所以位置已經停止分享。</p>
+      <button id="stop-sharing" class="primary" autofocus>關閉</button>
+      <button id="keep-sharing">繼續分享（按兩下）</button>
     </div>
   </dialog>
 

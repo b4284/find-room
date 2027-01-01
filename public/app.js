@@ -6,12 +6,14 @@ import { cleanState, newRoomCode, ROOM_CODE } from "./protocol.js";
 import { drawRadar } from "./radar.js";
 import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, Locator, ScreenAwake } from "./sensors.js";
+import { StopPrompt } from "./stop-prompt.js";
 import { VERSION } from "./version.js";
 
 const SEND_EVERY_MS = 2000;
 const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太快
 const FORGET_MS = 30 * 60_000;
 const CALL_WAIT_MS = 6000;
+const LEAVE_WAIT_MS = 5000;
 const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
 
@@ -60,6 +62,15 @@ function startJoin() {
   const opening = SecureRoom.open(code, roomKey, deviceKey());
   document.title = `房間 ${showCode(code)}`;
   for (const el of document.querySelectorAll(".room-code")) el.textContent = showCode(code);
+  const closed = sessionStorage.getItem("closed");
+  sessionStorage.removeItem("closed");
+  if (closed) {
+    $("closed").hidden = false;
+    $("closed").textContent =
+      closed === "left"
+        ? "已關閉位置分享，房間裡的人看不到你了。想再分享時，從這裡重新進入。"
+        : "已停止分享，但沒有連上網路。房間裡的人可能還看得到你先前的位置，最多 30 分鐘。";
+  }
   $("join").hidden = false;
   $("name").value = localStorage.getItem("name") ?? "";
   $("join-form").onsubmit = (e) => {
@@ -97,6 +108,9 @@ function startRoom(name, opening) {
   let sentFixAt = 0;
   let sentAt = 0;
   let connection;
+  let paused = false; // 關了螢幕或切到別的 App，到使用者按「繼續」為止都不分享
+  let company = false; // 房間裡有過別人。還沒有人來過就不用問要不要關閉
+  let leaving = false;
   let calledAt = 0; // 上次被別人叫是什麼時候
   let call = null; // 我最近請誰發光：{ id, at, answered }
 
@@ -113,7 +127,7 @@ function startRoom(name, opening) {
   awake.acquire().then(scheduleRender);
   opening.then((opened) => {
     room = opened;
-    connect();
+    if (!leaving) connect();
   });
 
   function connect() {
@@ -145,6 +159,8 @@ function startRoom(name, opening) {
   async function receive(msg) {
     if (msg.t === "welcome") {
       connected = true;
+      // 要離開時剛好斷線，重新連上後才離開得了
+      if (leaving) return connection.send({ t: "leave" });
       // 伺服器不認得的人，保留最後位置但標為斷線
       for (const p of peers.values()) p.online = false;
       locked.clear();
@@ -174,7 +190,7 @@ function startRoom(name, opening) {
     } else if (msg.kind === "call") {
       // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
       const now = Date.now();
-      if (document.visibilityState !== "visible" || now - calledAt < CALL_AGAIN_MIN_MS) return;
+      if (paused || now - calledAt < CALL_AGAIN_MIN_MS) return;
       calledAt = now;
       beacon.start(`${sender.name}在找你`, "called");
     }
@@ -191,6 +207,7 @@ function startRoom(name, opening) {
       return;
     }
     locked.delete(id);
+    company = true;
     const state = cleanState(opened);
     if (old && state.seq < old.seq) return; // 舊訊息重播
     const now = Date.now();
@@ -219,7 +236,7 @@ function startRoom(name, opening) {
     sentAt = now;
     return {
       name,
-      away: document.visibilityState !== "visible",
+      away: paused,
       beacon: beacon.active,
       pos: fix && { lat: fix.lat, lng: fix.lng, acc: fix.acc, age: Math.max(0, now - fix.at) },
     };
@@ -246,14 +263,16 @@ function startRoom(name, opening) {
 
   function sendPosition() {
     const { fix } = locator;
-    if (fix && fix.at !== sentFixAt && Date.now() - sentAt >= SEND_EVERY_MS) sendState();
+    if (!paused && fix && fix.at !== sentFixAt && Date.now() - sentAt >= SEND_EVERY_MS) sendState();
   }
 
   const ticker = setInterval(() => {
     const now = Date.now();
-    if (document.visibilityState === "visible") locator.tick(now);
+    if (!paused) locator.tick(now);
     sendPosition();
     for (const [id, p] of peers) {
+      // 暫停很久的人，最後的位置已經沒有用處，不再顯示
+      if (p.away && p.pos && now - p.pos.at > FORGET_MS) p.pos = null;
       if (p.online || now - Math.max(p.pos?.at ?? 0, p.seenAt) < FORGET_MS) continue;
       peers.delete(id);
       if (selected === id) selected = null;
@@ -262,25 +281,61 @@ function startRoom(name, opening) {
   }, 1000);
 
   document.addEventListener("visibilitychange", () => {
-    if (fatal || !connection) return;
-    sendState();
-    if (document.visibilityState !== "visible") return beacon.stop();
-    beacon.prepare();
-    // 重新打開：立刻重連、重新定位、重新保持螢幕開啟
-    connection.check();
-    locator.restart();
-    awake.acquire().then(scheduleRender);
+    if (fatal || leaving) return;
+    if (document.visibilityState !== "visible") return pause();
+    // 重新打開：立刻重連，看得到別人；自己的位置要等使用者決定
+    connection?.check();
+    if (company) prompt.ask();
+    else resume();
     scheduleRender();
   });
 
-  $("leave").onclick = () => {
+  /** 網頁分不出關螢幕和切到別的 App，所以都停止分享。別人仍看得到最後的位置 */
+  function pause() {
+    paused = true;
+    locator.stop();
+    beacon.stop();
+    sendState();
+  }
+
+  function resume() {
+    paused = false;
+    beacon.prepare();
+    locator.restart();
+    awake.acquire().then(scheduleRender);
+    sendState();
+    scheduleRender();
+  }
+
+  /** 使用者自己按了要在這裡用，就不再停在暫停 */
+  function reconnect() {
+    resume();
+    connect();
+  }
+
+  const prompt = new StopPrompt({
+    resume,
+    async stop() {
+      sessionStorage.setItem("closed", (await quit()) ? "left" : "unsure");
+      // 回到這個房間的進入畫面，按錯了還能馬上回來
+      location.reload();
+    },
+  });
+
+  /** 離開房間。true：伺服器已經移除我的位置 */
+  async function quit() {
+    leaving = true;
     clearInterval(ticker);
     beacon.stop();
-    connection?.send({ t: "leave" });
-    connection?.close();
     locator.stop();
     compass.stop();
     awake.release();
+    return !connection || fatal ? true : connection.leave(LEAVE_WAIT_MS);
+  }
+
+  $("leave").onclick = async () => {
+    $("leave").disabled = true;
+    await quit();
     location.assign("/");
   };
 
@@ -338,7 +393,7 @@ function startRoom(name, opening) {
     if (p.pos && withAcc) age += `，定位誤差 ${formatMeters(p.pos.acc)}`;
     if (p.beacon) return `正在發光發聲，${age}`;
     if (!p.online) return `已斷線，${age}`;
-    if (p.away) return `關了螢幕或切換 App，${age}`;
+    if (p.away) return p.pos ? `已暫停分享，${age}` : "已暫停分享";
     return age;
   }
 
@@ -441,9 +496,9 @@ function startRoom(name, opening) {
   function renderNotices(now) {
     const list = [];
     if (fatal === "replaced") {
-      list.push(["你已在另一個分頁或視窗進入這個房間。", "改用這裡", connect]);
+      list.push(["你已在另一個分頁或視窗進入這個房間。", "改用這裡", reconnect]);
     } else if (fatal === "full") {
-      list.push(["房間已滿（最多 30 人）。", "再試一次", connect]);
+      list.push(["房間已滿（最多 30 人）。", "再試一次", reconnect]);
     } else if (fatal === "outdated") {
       list.push(["網頁有新版本，請重新整理。", "重新整理", () => location.reload()]);
     } else if (!connected && now - startedAt > 2000) {
