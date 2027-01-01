@@ -16,14 +16,19 @@ const element = () => ({
 let running = true;
 let rate = 48_000;
 const gains = [];
+let clock = () => 0;
 class FakeAudio {
-  currentTime = 0;
+  get currentTime() {
+    return clock();
+  }
   destination = {};
   sampleRate = rate;
   get state() {
     return running ? "running" : "suspended";
   }
   resume = async () => {};
+  createBuffer = () => ({ copyToChannel() {} });
+  createBufferSource = () => ({ connect() {}, disconnect() {}, start() {}, stop() {} });
   createGain() {
     const gain = { cancelScheduledValues() {}, setValueAtTime: (v) => gains.push(v), exponentialRampToValueAtTime() {} };
     return { gain, connect() {} };
@@ -61,6 +66,7 @@ beforeEach(() => {
   sent = [];
   gains.length = 0;
   running = true;
+  clock = () => 0;
   rate = 48_000;
   elements.clear();
 });
@@ -70,7 +76,7 @@ test("高頻直接答應，不跳出詢問，音量從小聲開始", async () =>
   await ask(sound, "1", { auto: true });
   assert.equal(dialog(), false);
   assert.deepEqual(last(), { kind: "sound-yes", id: "1", mode: "beacon", band: "ultra" });
-  assert.equal(sound.silent, true);
+  assert.equal(sound.speaker.high, true);
   assert.ok(gains[0] < 0.1);
   sound.stop();
 });
@@ -156,5 +162,30 @@ test("只收這一次的對象傳來的方向，太舊就不要", async () => {
   assert.ok(d.age >= 1000 && d.age < 1500);
   assert.equal(sound.direction("b"), null);
   assert.equal(sound.direction("a", Date.now() + 30_000), null);
+  sound.stop();
+});
+
+test("只有喇叭真的在放時才算正在發聲", async () => {
+  const sound = start();
+  const wait = () => new Promise((ok) => setTimeout(ok, 600));
+  clock = () => performance.now() / 1000;
+  assert.deepEqual(sound.speaker, { playing: "quiet", high: false });
+  await ask(sound, "1", { auto: true });
+  await wait();
+  assert.equal(sound.speaker.playing, "quiet"); // 連上了，但 app 還沒要求
+  sound.receive("a", "小安", { kind: "relay", id: "r", limit: 20 });
+  await wait();
+  assert.deepEqual(sound.speaker, { playing: "on", high: true });
+  running = false;
+  await wait();
+  assert.equal(sound.speaker.playing, "blocked");
+  running = true;
+  const stuck = clock();
+  clock = () => stuck; // 說是在放，時鐘卻沒有走
+  await wait();
+  await wait();
+  assert.equal(sound.speaker.playing, "blocked");
+  sound.receive("a", "小安", { kind: "relay", id: "r", limit: 0 });
+  assert.equal(sound.speaker.playing, "quiet");
   sound.stop();
 });

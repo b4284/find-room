@@ -13,6 +13,7 @@ const ULTRA_RATE = 44_100; // 取樣率比這低，就發不出 19 kHz
 const START_S = 0.15; // 收到訊息多久後開始發第 0 段
 const FADE_S = 3;
 const READY_MS = 1000; // 這麼久還不能發聲，就是瀏覽器不准
+const CHECK_MS = 500; // 多久看一次聲音是不是真的在放
 /** 一次最多往後排幾段，約 32 秒。app 斷線時就會自己停 */
 export const MOST_SLOTS = 48;
 
@@ -27,7 +28,10 @@ export class SoundCaller {
   static supported = Boolean(Audio);
   #ctx = null;
   #volume = null;
-  #run = null; // 正在發的那一次：{ id, band, start, next: 接下來排第幾段, limit, filling, sources: 排好還沒放完的 }
+  #run = null; // 正在發的那一次：{ id, band, start, next: 接下來排第幾段, limit, filling, sources: 排好還沒放完的，和各自的時間 }
+  #playing = "quiet";
+  #checking = null;
+  #clock = null; // 上次看的時候，音訊的時鐘走到哪
 
   /** onChange()：開始或停止發聲 */
   constructor(roomKey, onChange) {
@@ -75,12 +79,34 @@ export class SoundCaller {
     return this.#run !== null && (this.#run.filling || this.#run.sources.size > 0);
   }
 
+  /**
+   * 現在實際上有沒有聲音：on 正在放、blocked 應該要有，但瀏覽器或系統擋住了、quiet 沒有。
+   * 看的是音訊的時鐘有沒有在走，不是 app 有沒有要求。音量被調成 0 時網頁看不出來
+   */
+  get playing() {
+    return this.#playing;
+  }
+
+  #check() {
+    const was = this.#playing;
+    const { state, currentTime: now } = this.#ctx;
+    const moving = state === "running" && now !== this.#clock;
+    this.#clock = now;
+    if (!this.sounding) this.#playing = "quiet";
+    else if (!moving) this.#playing = "blocked";
+    // 兩段之間的空檔也算正在發聲
+    else this.#playing = [...this.#run.sources.values()].some((at) => at - SLOT_S <= now) ? "on" : "quiet";
+    if (this.#playing !== was) this.onChange();
+  }
+
   /** 發到第 limit 段之前。同一個 id 就接著發，換了 id 就停掉舊的、從第 0 段開始，limit 是 0 就馬上安靜 */
   async play(id, limit, band) {
     if (limit <= 0) return this.hush();
     if (this.#run?.id !== id) {
       this.hush();
-      this.#run = { id, band: BANDS[band], start: this.#ctx.currentTime + START_S, next: 0, limit: 0, filling: false, sources: new Set() };
+      this.#run = { id, band: BANDS[band], start: this.#ctx.currentTime + START_S, next: 0, limit: 0, filling: false, sources: new Map() };
+      this.#clock = this.#ctx.currentTime;
+      this.#checking = setInterval(() => this.#check(), CHECK_MS);
     }
     const run = this.#run;
     run.limit = Math.max(run.limit, limit);
@@ -111,15 +137,17 @@ export class SoundCaller {
       run.sources.delete(source);
       if (run === this.#run && !this.sounding) this.onChange();
     };
-    run.sources.add(source);
+    run.sources.set(source, at);
     source.start(at);
   }
 
   /** 馬上安靜，但隨時可以再發 */
   hush() {
     if (!this.#run) return;
-    for (const source of this.#run.sources) source.disconnect();
-    for (const source of this.#run.sources) source.stop();
+    for (const source of this.#run.sources.keys()) source.disconnect();
+    for (const source of this.#run.sources.keys()) source.stop();
+    clearInterval(this.#checking);
+    this.#playing = "quiet";
     this.#run = null;
     this.onChange();
   }
