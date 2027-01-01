@@ -23,6 +23,8 @@ export function cleanState(raw) {
     name: cleanName(raw?.name),
     away: raw?.away === true,
     beacon: ["self", "called"].includes(raw?.beacon) ? raw.beacon : false,
+    soundOk: raw?.soundOk === true, // 按「用聲音找」時，能不能回應
+    app: raw?.app === true, // Android app 才會送，網頁不送
     pos: cleanPos(raw?.pos),
   };
 }

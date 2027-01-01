@@ -80,7 +80,8 @@ test("精準定位後忽略緊接的粗略定位", () => {
 });
 
 test("雷達範圍", () => {
-  assert.deepEqual([0, 21, 130, 501, 7000].map(g.niceRange), [20, 50, 200, 1000, 10000]);
+  assert.deepEqual([0, 21, 130, 501, 7000].map((m) => g.niceRange(m)), [20, 50, 200, 1000, 10000]);
+  assert.deepEqual([1, 5.1, 12].map((m) => g.niceRange(m, 5)), [5, 10, 20]);
 });
 
 test("擋掉不合理的位置和狀態", () => {
@@ -88,8 +89,52 @@ test("擋掉不合理的位置和狀態", () => {
   assert.equal(cleanPos({ lat: "25", lng: 0, acc: 1, age: 0 }), null);
   assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: 3000 }).age, 3000);
   assert.equal(cleanPos({ lat: 25, lng: 121, acc: 1, age: -5 }).age, 0);
-  assert.deepEqual(cleanState(null), { seq: 0, name: "訪客", away: false, beacon: false, pos: null });
+  assert.deepEqual(cleanState(null), { seq: 0, name: "訪客", away: false, beacon: false, soundOk: false, app: false, pos: null });
+  assert.equal(cleanState({ app: true }).app, true);
+  assert.equal(cleanState({ app: "yes" }).app, false);
   assert.equal(cleanState({ beacon: "x" }).beacon, false);
   assert.equal(cleanName("  小\u0000明 "), "小明");
   assert.equal(cleanName(undefined), "訪客");
+});
+
+test("聲音的距離和方向疊到 GPS 上", () => {
+  const gps = { dist: 12, radius: 16, fresh: true, mode: "near", spread: 180, bearing: 40 };
+  assert.equal(g.addSound(gps, null, 90), gps);
+  assert.equal(g.addSound(gps, { meters: null, angle: null }, 90), gps);
+  // 只有距離：不沿用 GPS 不可信的方向
+  assert.equal(g.addSound(gps, { meters: 4.2, angle: null }, 90).mode, "ring");
+  assert.equal(g.addSound(null, { meters: 4.2, angle: null }, 90).dist, 4.2);
+  const far = { ...gps, dist: 30, radius: 10, mode: "arrow", spread: 20 };
+  assert.equal(g.addSound(far, { meters: 25, angle: null }, 90).bearing, 40);
+  assert.equal(g.addSound(far, { meters: 12, angle: null }, 90).mode, "sector");
+  // 比 GPS 的誤差還近，GPS 的方向可能相反
+  assert.equal(g.addSound(far, { meters: 4.2, angle: null }, 90).mode, "ring");
+  // 有方向：相對於手機的角度，加上手機的朝向
+  const both = g.addSound(gps, { meters: 4.2, angle: -100, error: 20 }, 90);
+  assert.deepEqual([both.mode, both.bearing, both.dist], ["arrow", 350, 4.2]);
+  const rough = g.addSound(gps, { meters: 4.2, angle: 90, error: 60, rough: true }, 0);
+  assert.deepEqual([rough.mode, g.describeDistance(rough), g.describeDirection(rough, 0)], ["sector", "約 4 公尺", "大約右邊"]);
+  // 沒有指南針時，仍然知道在手機的哪一邊
+  const blind = g.addSound(null, { meters: 4.2, angle: -90, error: 20 }, null);
+  assert.equal(g.describeDirection(blind, null), "左邊");
+});
+
+test("app 傳來的方向畫成扇形，距離照舊是 GPS 的", () => {
+  const close = g.relate(at(25, 121, 15, NOW), at(25 + 20 * M, 121, 15, NOW), NOW);
+  assert.equal(close.mode, "near");
+  const r = g.addDirection(close, { bearing: 90, error: 20, age: 2000 });
+  assert.equal(r.mode, "sector");
+  assert.equal(r.bearing, 90);
+  near(r.spread, 25, 0.01);
+  assert.equal(r.old, false);
+  assert.equal(g.describeDirection(r, 0), "大約右邊");
+  assert.equal(g.describeDistance(r), g.describeDistance(close));
+  assert.equal(g.addDirection(close, { bearing: 90, error: 20, age: 12_000 }).old, true);
+});
+
+test("GPS 的方向比較準，或沒有資料時，不用 app 傳來的方向", () => {
+  const far = g.relate(at(25, 121, 5, NOW), at(25 + 100 * M, 121, 5, NOW), NOW);
+  assert.equal(g.addDirection(far, { bearing: 90, error: 20, age: 0 }), far);
+  assert.equal(g.addDirection(null, { bearing: 90, error: 20, age: 0 }), null);
+  assert.equal(g.addDirection(far, null), far);
 });

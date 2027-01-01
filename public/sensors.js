@@ -78,10 +78,27 @@ export class Locator {
   };
 }
 
+/** 最近幾秒的角度。量測的結果要一兩秒後才知道，那時要用發聲當時的朝向 */
+class Recent {
+  #list = []; // [時間, 角度]
+
+  push(angle) {
+    const now = Date.now();
+    this.#list.push([now, angle]);
+    while (now - this.#list[0][0] > 8000) this.#list.shift();
+  }
+
+  /** 沒有那麼早的紀錄時是 undefined */
+  at(time) {
+    return this.#list.findLast(([t]) => t <= time)?.[1];
+  }
+}
+
 /** 指南針。heading 為 null 表示沒有（或還沒有）可用的方向。 */
 export class Compass {
   heading = null;
   denied = false;
+  recent = new Recent();
   asked = 0; // 問過幾次。問了又被拒，代表瀏覽器不會再跳出詢問
 
   constructor(onChange) {
@@ -123,6 +140,7 @@ export class Compass {
     // 平滑化，避免指針抖動
     this.heading =
       this.heading === null ? norm360(raw) : norm360(this.heading + 0.25 * norm180(raw - this.heading));
+    this.recent.push(this.heading);
     this.onChange();
   };
 }
@@ -145,4 +163,97 @@ export class ScreenAwake {
   release() {
     this.#lock?.release();
   }
+}
+
+/**
+ * 手機轉到哪個朝向。陀螺儀的角度起點不固定，但不受室內磁場影響，所以優先用；
+ * 只有指南針時用指南針。
+ */
+export class TurnSensor {
+  #gyro = null;
+  #recent = new Recent();
+
+  constructor(compass) {
+    this.compass = compass;
+    addEventListener("deviceorientation", (e) => {
+      // iPhone 的 alpha 也是相對角度，指南針在另一個欄位
+      if (e.alpha === null || e.absolute) return;
+      this.#gyro = norm360(headingFromOrientation(e.alpha, e.beta, e.gamma) + (screen.orientation?.angle ?? 0));
+      this.#recent.push(this.#gyro);
+    });
+  }
+
+  get source() {
+    return this.#gyro !== null ? "gyro" : this.compass.heading !== null ? "compass" : null;
+  }
+
+  /** at：要哪個時間的角度，預設是現在 */
+  read(source, at) {
+    const [now, recent] = source === "gyro" ? [this.#gyro, this.#recent] : [this.compass.heading, this.compass.recent];
+    return (at && recent.at(at)) ?? now;
+  }
+
+  /** 最近 ms 毫秒轉了幾度 */
+  turned(source, ms) {
+    return Math.abs(norm180(this.read(source) - this.read(source, Date.now() - ms)));
+  }
+}
+
+const STEP_GAP_MS = 300; // 兩步之間至少隔多久
+const STEP_UP = 1.2; // 晃動超過重力多少（m/s²）算抬起
+const STEP_DOWN = -0.5; // 之後要低於多少才算下一步
+
+/** 由加速度的大小找出每一步 */
+export class StepFilter {
+  #level = null; // 慢慢跟上的平均值，大約就是重力
+  #smooth = 0;
+  #ready = true;
+  #last = -Infinity;
+  /** 最近晃得多大（m/s²），用來看步數是不是漏數 */
+  shake = 0;
+
+  /** size：加速度的大小，含重力。at：毫秒。這一刻剛好走了一步時回傳 true */
+  push(size, at) {
+    this.#level ??= size;
+    this.#level += 0.02 * (size - this.#level);
+    this.#smooth += 0.3 * (size - this.#level - this.#smooth);
+    this.shake += 0.02 * (Math.abs(this.#smooth) - this.shake);
+    if (this.#smooth < STEP_DOWN) this.#ready = true;
+    if (!this.#ready || this.#smooth < STEP_UP || at - this.#last < STEP_GAP_MS) return false;
+    this.#ready = false;
+    this.#last = at;
+    return true;
+  }
+}
+
+/** 數步。沒有加速度感應器或沒有權限時，就一直沒有步數 */
+export class StepCounter {
+  #filter = new StepFilter();
+  #heard = false;
+
+  constructor(onStep) {
+    this.onStep = onStep;
+  }
+
+  /** 還沒收到加速度感應器的資料時是 null */
+  get shake() {
+    return this.#heard ? Math.round(this.#filter.shake * 100) / 100 : null;
+  }
+
+  /** iPhone 規定要在點擊的當下詢問 */
+  start() {
+    globalThis.DeviceMotionEvent?.requestPermission?.().catch(() => {});
+    this.#filter = new StepFilter();
+    addEventListener("devicemotion", this.#on);
+  }
+
+  stop() {
+    removeEventListener("devicemotion", this.#on);
+  }
+
+  #on = ({ accelerationIncludingGravity: a }) => {
+    if (!a || a.x === null) return;
+    this.#heard = true;
+    if (this.#filter.push(Math.hypot(a.x, a.y, a.z), Date.now())) this.onStep();
+  };
 }

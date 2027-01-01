@@ -51,6 +51,48 @@ export function relate(me, them, now) {
   return { ...base, mode: fresh && spread <= limit ? "arrow" : "sector", spread };
 }
 
+/**
+ * 把聲音量到的疊到 GPS 算出的關係上。gps：relate() 的結果，可以是 null；sound：FindBySound.view() 的結果。
+ * 聲音還沒有距離時照舊。有距離沒方向時，GPS 的誤差比這個距離小才沿用 GPS 的方向，否則是 ring：在這個距離的圈上，不知道哪一邊。
+ * 聲音的方向是相對於手機的，沒有指南針也能用，這時 bearing 是和手機頂部的夾角，relative 是 true。
+ */
+export function addSound(gps, sound, heading) {
+  if (!sound || sound.meters === null) return gps;
+  const dist = sound.meters;
+  const base = { dist, fresh: true, sound: true };
+  if (sound.angle !== null) {
+    const spread = sound.error;
+    return { ...base, mode: sound.rough ? "sector" : "arrow", spread, radius: sound.rough ? 0.3 : Math.max(0.3, dist * Math.sin(rad(spread))), bearing: norm360((heading ?? 0) + sound.angle), relative: heading === null };
+  }
+  // 對方就在 GPS 的誤差範圍內時，GPS 的方向可能完全相反
+  if (gps && gps.mode !== "near" && gps.fresh && gps.radius < dist) {
+    const spread = deg(Math.asin(gps.radius / dist));
+    return { ...gps, ...base, mode: spread <= 35 ? gps.mode : "sector", spread, radius: 0.5 };
+  }
+  return { ...base, mode: "ring", spread: 180, radius: 0, bearing: 0 };
+}
+
+/** 別支手機傳來的方向。格式不對就是 null */
+export function cleanDirection({ bearing, err, age }) {
+  if (![bearing, err, age].every(Number.isFinite) || err < 0 || err > 180 || age < 0) return null;
+  return { bearing: norm360(bearing), error: err, age };
+}
+
+const COMPASS_ERROR = 15; // 手機指南針平常的誤差，這台的要自己算進去
+const DIRECTION_FRESH_MS = 10_000;
+
+/**
+ * 把 app 聽出來的方向疊上去。direction：{ bearing, error, age }，從我這裡看過去、以北方為準。
+ * 它經過兩支手機的指南針，所以一律畫成扇形。距離仍然是 GPS 的，GPS 的方向比較準時就不用它。
+ * old：方向是一陣子以前的，fresh 仍然是指 GPS 的位置。
+ */
+export function addDirection(rel, direction) {
+  if (!rel || rel.sound || !direction) return rel;
+  const spread = Math.hypot(direction.error, COMPASS_ERROR);
+  if (spread > 90 || (rel.mode !== "near" && rel.fresh && rel.spread <= spread)) return rel;
+  return { ...rel, mode: "sector", spread, bearing: direction.bearing, heard: true, old: direction.age >= DIRECTION_FRESH_MS };
+}
+
 /** 剛拿到精準定位後，忽略緊接著來的粗略定位（例如只靠基地台） */
 export function acceptFix(old, next) {
   if (!old) return true;
@@ -73,10 +115,10 @@ export function headingFromOrientation(alpha, beta, gamma) {
 }
 
 const STEPS = [1, 2, 5];
-/** 雷達外圈代表的距離：20、50、100、200…… */
-export function niceRange(meters) {
-  for (let p = 10; ; p *= 10) {
-    for (const s of STEPS) if (s * p >= Math.max(20, meters)) return s * p;
+/** 雷達外圈代表的距離：20、50、100、200……。least：最小要多大 */
+export function niceRange(meters, least = 20) {
+  for (let p = 1; ; p *= 10) {
+    for (const s of STEPS) if (s * p >= Math.max(least, meters)) return s * p;
   }
 }
 
@@ -88,8 +130,8 @@ export function formatMeters(m) {
 }
 
 export function describeDistance(r) {
-  if (r.mode === "near") return `${formatMeters(r.dist + r.radius)}內`;
-  if (r.mode === "arrow") return `約 ${formatMeters(r.dist)}`;
+  if (r.mode === "near" || (r.heard && r.radius >= r.dist)) return `${formatMeters(r.dist + r.radius)}內`;
+  if (r.mode === "arrow" || r.mode === "ring" || r.sound) return `約 ${formatMeters(r.dist)}`;
   const from = formatMeters(r.dist - r.radius);
   const to = formatMeters(r.dist + r.radius);
   if (from === to) return `約 ${to}`;
@@ -102,7 +144,9 @@ const RELATIVE = ["正前方", "右前方", "右邊", "右後方", "正後方", 
 
 /** heading 為 null 表示沒有指南針，改說東南西北 */
 export function describeDirection(r, heading) {
+  if (r.mode === "ring") return "方向還不知道";
   if (r.mode === "near") return r.radius > POOR_ACC ? "方向不確定" : "就在附近";
+  if (r.relative) heading = 0;
   const words = heading === null ? COMPASS : RELATIVE;
   const word = words[Math.round(norm360(r.bearing - (heading ?? 0)) / 45) % 8];
   if (r.mode === "arrow") return heading === null ? `${word}方` : word;

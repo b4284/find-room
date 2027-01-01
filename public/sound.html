@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#f3f5f1" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101512" media="(prefers-color-scheme: dark)">
+<title>聲音測距測試</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/sound.css">
+<script type="module" src="/sound.js"></script>
+</head>
+<body>
+
+<main id="intro" class="card" hidden>
+  <h1>聲音測距測試</h1>
+  <p>兩台裝置輪流發出短音，用聲音走的時間算出距離。兩台都要開著這個網頁。</p>
+  <button id="start" class="primary">開始，並允許麥克風</button>
+  <p id="intro-error" class="error" role="alert" hidden></p>
+  <p class="fine">錄音只在這台裝置上分析，不會儲存或傳送。兩台之間只交換加密後的時間差、音量、指南針角度和裝置資訊。</p>
+</main>
+
+<main id="lab" hidden>
+  <header>
+    <h1>聲音測距測試</h1>
+    <button id="share">邀請</button>
+  </header>
+
+  <p id="status" role="status"></p>
+
+  <form id="measure">
+    <label for="actual">實際距離（公尺）</label>
+    <div class="row">
+      <input id="actual" type="number" inputmode="decimal" min="0.1" max="50" step="any" placeholder="先選距離" required>
+      <button type="button" class="preset">1</button>
+      <button type="button" class="preset">3</button>
+      <button type="button" class="preset">5</button>
+      <button type="button" class="preset">8</button>
+    </div>
+    <label for="pose">這台的哪一面朝向對方（兩台各自選）</label>
+    <select id="pose">
+      <option value="bottom">底部（充電孔那一側）</option>
+      <option value="top">頂部</option>
+      <option value="screen">螢幕</option>
+      <option value="back">背面</option>
+    </select>
+    <button id="go" class="primary" disabled>開始量</button>
+  </form>
+  <p class="fine">手機的麥克風和喇叭多半在底部，底部朝向對方收得最好，也不要用手遮住。兩台的媒體音量都調到最大，並關掉藍牙耳機。在任一台按就可以，沒量到會自動再試，最多約 40 秒。</p>
+  <p id="compass" class="fine"></p>
+
+  <section id="circle-intro">
+    <h2>轉一圈找方向</h2>
+    <p>另一台放著不動，離你 2 到 8 公尺，中間沒有東西擋住。你拿著手機平放，頂部朝外，手伸直，站在原地轉。畫面會帶你停在 6 個方向，約半分鐘；不夠準時會再補 6 個。</p>
+    <button id="circle-go" class="primary" disabled>開始轉一圈</button>
+    <p id="circle-missing" class="fine" hidden>這台沒有方向感應器，請改在手機上按。</p>
+  </section>
+
+  <section id="circle" hidden>
+    <p id="circle-text" role="status"></p>
+    <svg id="dial" viewBox="-100 -112 200 212" role="img" aria-label="手機朝向，上方是手機頂部">
+      <path class="top" d="M0 -98L7 -110L-7 -110Z"/>
+      <g id="dial-live"></g>
+      <text id="dial-count" y="9" text-anchor="middle"></text>
+    </svg>
+    <button id="circle-stop">提早結束並計算</button>
+    <div id="aim-box" hidden>
+      <p>要檢查準不準：站在同一個位置，把手機頂部對準另一台，再按下面的按鈕。</p>
+      <button id="aim" class="primary">已對準另一台</button>
+      <p id="aim-result" role="status"></p>
+    </div>
+  </section>
+
+  <section id="results" hidden>
+    <h2>結果</h2>
+    <table id="table" hidden>
+      <thead><tr><th>實際</th><th>量到</th><th>成功</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="table-note" class="fine" hidden>「實際」下面是發起的一台／另一台朝向對方的那一面。「量到」下面是每一次的結果，括號代表中間可能隔著轉角或牆，這時只估計聲音繞過來的路程。彼此差太多時顯示「不確定」。</p>
+    <button id="copy-report">複製完整紀錄</button>
+    <textarea id="report" readonly rows="6" aria-label="完整紀錄" hidden></textarea>
+  </section>
+
+  <dialog id="invite" aria-labelledby="invite-title">
+    <div>
+      <h2 id="invite-title">用另一台裝置掃描</h2>
+      <svg id="qr" role="img" aria-label="加入測試的 QR code" shape-rendering="crispEdges">
+        <rect width="100%" height="100%" fill="#fff"/><path id="qr-path" fill="#000"/>
+      </svg>
+      <p id="invite-note" class="fine">一次只能有兩台裝置。</p>
+      <button id="send" class="primary">傳送連結</button>
+      <button id="copy">複製連結</button>
+      <button id="invite-close" class="quiet">關閉</button>
+    </div>
+  </dialog>
+</main>
+
+<main id="problem" class="card" hidden>
+  <h1 id="problem-title"></h1>
+  <p id="problem-text"></p>
+  <a href="/sound">重新開始測試</a>
+</main>
+
+<footer>
+  <div>這個 app 的程式完全由 AI 寫成，使用的第三方套件除外。</div>
+  <div id="version"></div>
+</footer>
+
+<noscript>這個網頁需要開啟 JavaScript。</noscript>
+</body>
+</html>
