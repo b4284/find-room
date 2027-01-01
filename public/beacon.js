@@ -1,6 +1,7 @@
 // 「我在這裡」：螢幕閃爍、發出聲音、背面 LED 一起亮，讓附近的人用眼睛和耳朵找到你。
 
 import { CHIP_MS, litAt } from "./flash-code.js";
+import { whilePrompting } from "./prompting.js";
 
 const $ = (id) => document.getElementById(id);
 const STOP_AFTER_MS = 30_000;
@@ -166,7 +167,7 @@ export class Beacon {
   async #openTorch() {
     $("beacon-led").hidden = true;
     this.#ledMessage("正在開啟背面的燈…");
-    const result = await this.#torch.open();
+    const result = await whilePrompting(this.#torch.open(), "camera");
     if (result === "cancelled") return;
     this.#ledMessage(
       {

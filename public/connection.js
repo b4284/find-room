@@ -12,6 +12,7 @@ export class Connection {
   #pinger = null;
   #heardAt = 0;
   #stopped = false;
+  #left = null;
 
   constructor(url, handlers) {
     this.url = url;
@@ -37,6 +38,19 @@ export class Connection {
     if (!this.#ws) return this.#connect();
     if (Date.now() - this.#heardAt > DEAD_MS) return this.#drop();
     if (this.ready) this.#ws.send("ping");
+  }
+
+  /** 離開房間，等伺服器確認。ms 內沒有確認就放棄，回傳 false */
+  leave(ms) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.#left(false), ms);
+      this.#left = (ok) => {
+        clearTimeout(timer);
+        this.close();
+        resolve(ok);
+      };
+      this.send({ t: "leave" });
+    });
   }
 
   close() {
@@ -67,6 +81,7 @@ export class Connection {
     ws.onclose = (e) => {
       if (ws !== this.#ws) return;
       this.#ws = null;
+      if (this.#left && e.code === 1000) return this.#left(true);
       if (FATAL[e.code]) {
         this.close();
         this.handlers.fatal(FATAL[e.code]);

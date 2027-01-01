@@ -1,5 +1,6 @@
 // 「用鏡頭找」：開後鏡頭，圈出照著節奏閃的手機。影像只在這支手機上分析。
 import { PERIOD_MS } from "./flash-code.js";
+import { whilePrompting } from "./prompting.js";
 import { cameraTilt } from "./spotter.js";
 import { VERSION } from "./version.js";
 
@@ -81,9 +82,12 @@ export class FindByCamera {
     };
     mine.onerror = () => this.#fail("這個瀏覽器不能分析畫面，請更新瀏覽器。");
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } },
-      });
+      const stream = await whilePrompting(
+        navigator.mediaDevices.getUserMedia({
+          video: { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 960 }, frameRate: { ideal: 30 } },
+        }),
+        "camera",
+      );
       if (mine !== this.#worker) return stream.getTracks().forEach((t) => t.stop()); // 等待期間已經關掉
       this.#stream = stream;
       stream.getVideoTracks()[0].onended = () => this.#fail("鏡頭被別的 App 或系統關掉了，請關閉後再試一次。");

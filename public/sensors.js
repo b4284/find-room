@@ -1,4 +1,5 @@
 import { acceptFix, headingFromOrientation, norm180, norm360 } from "./geo.js";
+import { whilePrompting } from "./prompting.js";
 
 const POLL_AFTER_MS = 6000;
 
@@ -7,16 +8,20 @@ export class Locator {
   fix = null;
   error = null; // "denied" | "unavailable"
   #watch = null;
+  #stopped = false;
   #polling = false;
   #askedAt = 0;
+  #answered;
 
   constructor(onChange) {
     this.onChange = onChange;
+    whilePrompting(new Promise((ok) => (this.#answered = ok)), "geolocation");
     this.restart();
   }
 
   /** 手機重新打開時呼叫：背景中的 watch 可能已經停了 */
   restart() {
+    this.#stopped = false;
     if (this.#watch !== null) navigator.geolocation.clearWatch(this.#watch);
     this.#watch = navigator.geolocation.watchPosition(this.#ok, this.#fail, {
       enableHighAccuracy: true,
@@ -31,7 +36,9 @@ export class Locator {
     if (now - Math.max(this.fix?.at ?? 0, this.#askedAt) > POLL_AFTER_MS) this.#poll();
   }
 
+  /** 停止後，還在路上的定位結果也不採用 */
   stop() {
+    this.#stopped = true;
     navigator.geolocation.clearWatch(this.#watch);
   }
 
@@ -51,6 +58,8 @@ export class Locator {
   }
 
   #ok = ({ coords, timestamp }) => {
+    this.#answered();
+    if (this.#stopped) return;
     const now = Date.now();
     const age = now - timestamp;
     const fix = {
@@ -66,6 +75,8 @@ export class Locator {
   };
 
   #fail = (e) => {
+    this.#answered();
+    if (this.#stopped) return;
     if (e.code === e.PERMISSION_DENIED) this.error = "denied";
     else if (!this.fix) this.error = "unavailable";
     this.onChange();
@@ -108,7 +119,7 @@ export class Compass {
     if (!ask) return;
     try {
       // true：連同磁力計一起要求，才有絕對方位（Safari 會忽略這個參數）
-      this.denied = (await ask.call(DeviceOrientationEvent, true)) !== "granted";
+      this.denied = (await whilePrompting(ask.call(DeviceOrientationEvent, true), "magnetometer")) !== "granted";
     } catch {
       this.denied = true;
     }
