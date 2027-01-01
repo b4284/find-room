@@ -176,9 +176,11 @@ test("只有喇叭真的在放時才算正在發聲", async () => {
   sound.receive("a", "小安", { kind: "relay", id: "r", limit: 20 });
   await wait();
   assert.deepEqual(sound.speaker, { playing: "on", high: true });
+  assert.ok(sound.beat > 0 && sound.beat < 2);
   running = false;
   await wait();
   assert.equal(sound.speaker.playing, "blocked");
+  assert.equal(sound.beat, null);
   running = true;
   const stuck = clock();
   clock = () => stuck; // 說是在放，時鐘卻沒有走

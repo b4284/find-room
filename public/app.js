@@ -10,6 +10,7 @@ import { prompting } from "./prompting.js";
 import { drawRadar } from "./radar.js";
 import { isRoomKey, newRoomKey, SecureRoom } from "./secure.js";
 import { Compass, Locator, ScreenAwake } from "./sensors.js";
+import { Sonar } from "./sonar.js";
 import { StopPrompt } from "./stop-prompt.js";
 import { VERSION } from "./version.js";
 
@@ -159,6 +160,7 @@ function startRoom(name, opening) {
   });
   const bySound = new FindBySound({ compass, roomKey, send: sendMessage, quiet: () => beacon.stop(), onChange: scheduleRender, ultra: localStorage.getItem("ultra") !== "off" });
   bySound.prepare();
+  const sonar = new Sonar($("sonar"), () => bySound.beat);
   const awake = new ScreenAwake();
   awake.acquire().then(scheduleRender);
   opening.then((opened) => {
@@ -714,6 +716,7 @@ function startRoom(name, opening) {
 
   /** 喇叭現在真的有沒有在發高頻，和開關有沒有開是兩回事 */
   function renderSpeaker() {
+    sonar.update();
     const { playing, high } = bySound.speaker;
     $("speaker").hidden = !canSound;
     $("speaker").className = playing;

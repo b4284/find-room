@@ -197,6 +197,11 @@ export class FindBySound {
     return { playing: this.calling ? this.#caller.playing : "quiet", high: this.calling && this.#now.band === "ultra" };
   }
 
+  /** 正在放第幾段聲音給 app 聽，沒有真的在放時是 null */
+  get beat() {
+    return this.calling ? this.#caller.beat : null;
+  }
+
   /** 使用者自己關掉或拒絕。之後 app 不能自動開始，要對方再按一次才會問 */
   mute() {
     if (!this.#now) return;
