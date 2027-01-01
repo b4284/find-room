@@ -33,7 +33,7 @@ export class FindByCamera {
   #ready = false;
   #searchingFrom = 0;
   #fastAt = -Infinity;
-  #peer = { flashing: false, waiting: true, reachable: true };
+  #peer = { flashing: false, state: "sent", again: false, reachable: true };
   #seen = null; // 最近一次分析結果
   #sync = null; // 對時：{ origin 對方的節奏從我的什麼時間開始, trip 來回幾毫秒 }
   #tickedAt = 0;
@@ -64,7 +64,7 @@ export class FindByCamera {
     this.#tilts = [];
     this.#sync = null;
     this.#log = [];
-    this.#peer = { flashing: false, waiting: true, reachable: true };
+    this.#peer = { flashing: false, state: "sent", again: false, reachable: true };
     $("camera-title").textContent = `用鏡頭找${name}`;
     $("camera").showModal();
     this.#draw();
@@ -121,7 +121,7 @@ export class FindByCamera {
     this.#closed(id);
   }
 
-  /** peer：{ flashing 正在發光, steady 螢幕不會閃, waiting 等對方回應, reachable 連得到, others 還有別人在發光 } */
+  /** peer：{ flashing 正在發光, steady 螢幕不會閃, state 請對方發光的進度, again 能不能再請一次, reachable 連得到, others 還有別人在發光 } */
   update(peer) {
     if (peer.flashing && !this.#peer.flashing) this.#searchingFrom = performance.now();
     if (!peer.flashing) this.#sync = null; // 下次會從頭開始閃
@@ -274,18 +274,24 @@ export class FindByCamera {
 
     const text = this.#text(seen);
     if ($("camera-status").textContent !== text) $("camera-status").textContent = text;
-    const { flashing, waiting, reachable } = this.#peer;
-    $("camera-again").hidden = Boolean(this.#problem) || flashing || waiting || !reachable;
+    const { flashing, again, reachable } = this.#peer;
+    $("camera-again").hidden = Boolean(this.#problem) || flashing || !again || !reachable;
   }
 
   #text(seen) {
     const name = this.#name;
-    const { flashing, steady, waiting, reachable, others } = this.#peer;
+    const { flashing, steady, state, reachable, others } = this.#peer;
     const now = performance.now();
     if (this.#problem) return this.#problem;
     if (!reachable) return `連不到${name}的手機，可能關了螢幕。`;
     if (!this.#ready) return "正在打開鏡頭…";
-    if (!flashing) return waiting ? `等${name}的手機開始閃…` : `${name}的手機沒有在閃。`;
+    if (!flashing) {
+      if (state === "sent") return `正在請${name}的手機閃光…`;
+      if (state === "asking") return `等${name}在手機上按「允許」…`;
+      if (state === "refused") return `${name}拒絕了閃光。`;
+      if (state === "busy") return `${name}的手機正在忙，等一下再試。`;
+      return state === "silent" ? `${name}沒有回應。` : `${name}的手機沒有在閃。`;
+    }
     if (seen?.state === "found") {
       if (!seen.inside) return seen.angle < 45 || seen.angle > 315 ? "在上面，鏡頭往上抬" : seen.angle < 135 ? "在右邊，往右轉" : seen.angle < 225 ? "在下面，鏡頭往下" : "在左邊，往左轉";
       if (seen.unseen > LOST_MS) return "剛才在這裡，現在看不到閃光。可能被擋住了。";

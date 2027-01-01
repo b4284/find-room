@@ -1,4 +1,5 @@
 import { Beacon } from "./beacon.js";
+import { CallPrompt, REFUSED_MS } from "./call-prompt.js";
 import { Connection } from "./connection.js";
 import { FindByCamera } from "./find-by-camera.js";
 import { FindBySound } from "./find-by-sound.js";
@@ -13,9 +14,9 @@ import { StopPrompt } from "./stop-prompt.js";
 import { VERSION } from "./version.js";
 
 const SEND_EVERY_MS = 2000;
-const CALL_AGAIN_MIN_MS = 2000; // 防止有人連續呼叫，讓螢幕閃得太快
 const FORGET_MS = 30 * 60_000;
 const CALL_WAIT_MS = 6000;
+const CALL_ASK_MS = 35_000; // 對方 30 秒沒按就會回覆，多等一下
 const LEAVE_WAIT_MS = 5000;
 const PROMPT_MS = 30_000; // 跳出權限詢問時，最多等多久才當作切走
 const SOUND_METERS = 15; // 聲音量得到的距離。GPS 算起來可能在這個範圍內，才顯示聲音的按鈕
@@ -25,7 +26,7 @@ const soundWith = (peer) => SOUND_BETWEEN_WEB || peer.app;
 // 對方是 app 時，網頁只發聲、不開麥克風，由 app 用兩支麥克風測方向。改成 false 就恢復成兩邊輪流發聲測距離
 const APP_LISTENS = true;
 const canSound = APP_LISTENS ? FindBySound.canCall : FindBySound.supported;
-const CALL_AGAIN_MS = 2200; // 對方會忽略 2 秒內的重複呼叫
+const CALL_AGAIN_MS = 2200; // 避免連按
 const WATCHED_MS = 8000; // 鏡頭每 3 秒對時一次，這麼久沒有就當作沒在看了
 const CALL_RENEW_MS = 12_000; // 用鏡頭找的時候，對方 30 秒會自動停，所以要一直續
 const COLORS = ["#c2410c", "#1d4ed8", "#7e22ce", "#0f766e", "#be185d", "#a16207", "#4d7c0f", "#475569"];
@@ -124,9 +125,9 @@ function startRoom(name, opening) {
   let paused = false; // 關了螢幕或切到別的 App，到使用者按「繼續」為止都不分享
   let company = false; // 房間裡有過別人。還沒有人來過就不用問要不要關閉
   let leaving = false;
-  let calledAt = 0; // 上次被別人叫是什麼時候
+  let flashFor = null; // 這次發光是答應了誰。自己按的是 null
   let watchedAt = 0; // 上次有鏡頭來對時是什麼時候
-  let call = null; // 我最近請誰發光：{ id, at, answered }
+  let call = null; // 我最近請誰發光：{ id, at, answered 開始發光了, reply 對方的回覆, repliedAt }
 
   // 指南針要最先呼叫：iPhone 只接受點擊當下的請求
   const compass = new Compass(scheduleRender);
@@ -136,11 +137,21 @@ function startRoom(name, opening) {
     scheduleRender();
   });
   const beacon = new Beacon((active) => {
-    // 剛按停止時，可能還有一則續發的呼叫在路上，不要又閃起來
-    if (!active) calledAt = Date.now();
+    if (!active) flashFor = null;
     sendState();
   });
   beacon.prepare();
+  const callPrompt = new CallPrompt({
+    send: sendMessage,
+    allow(from, who) {
+      // 兩種聲音會互相干擾，改用看的
+      bySound.rest();
+      if (bySound.active) bySound.stop();
+      beacon.stop();
+      flashFor = from;
+      beacon.start(`${who}在找你`, "called");
+    },
+  });
   const camera = new FindByCamera({
     again: () => callPeer(camera.id),
     tick: (t) => sendMessage(camera.id, { kind: "tick", t }),
@@ -200,6 +211,7 @@ function startRoom(name, opening) {
     } else if (msg.t === "gone") {
       peers.delete(msg.id);
       bySound.lost(msg.id);
+      callPrompt.withdraw(msg.id);
       locked.delete(msg.id);
       if (selected === msg.id) selected = null;
     }
@@ -227,23 +239,39 @@ function startRoom(name, opening) {
     if (msg.kind === "sound-ask" && msg.auto === true && beacon.active && Date.now() - watchedAt < WATCHED_MS) {
       return sendMessage(from, { kind: "sound-no", id: String(msg.id), why: "busy" });
     }
-    // 已經走到附近，改用看的
-    if (msg.kind === "call") bySound.rest();
+    if (msg.kind === "call") return receiveCall(from, sender.name, msg.more === true);
+    if (msg.kind === "call-ask" || msg.kind === "call-no") {
+      if (call?.id === from && !call.answered) Object.assign(call, { reply: msg.kind === "call-ask" ? "asking" : msg.why, repliedAt: Date.now() });
+      return;
+    }
+    if (msg.kind === "hush") {
+      callPrompt.withdraw(from);
+      // mine：只停他自己請的，例如他關掉了鏡頭
+      if (beacon.active === "called" && !(msg.mine === true && flashFor !== from)) beacon.stop();
+      return;
+    }
     // 用聲音找的時候不發光發聲，兩種聲音會互相干擾
     if (msg.kind === "sound-ask" && !soundWith(sender)) {
       sendMessage(from, { kind: "sound-no", id: String(msg.id), why: "web" });
     } else if (bySound.active || String(msg.kind).startsWith("sound-")) {
       bySound.receive(from, sender.name, msg);
-    } else if (msg.kind === "hush") {
-      if (beacon.active === "called") beacon.stop();
-    } else if (msg.kind === "call") {
-      // 螢幕關著時亮了也沒人看到，讓對方知道沒有回應比較好
-      const now = Date.now();
-      // 正在用鏡頭找人時也不亮，會蓋住畫面，也會搶走鏡頭
-      if (paused || document.visibilityState !== "visible" || camera.id || now - calledAt < CALL_AGAIN_MIN_MS) return;
-      calledAt = now;
-      beacon.start(`${sender.name}在找你`, "called");
     }
+  }
+
+  /** 別人請這支手機發光發聲。一定要先問過，more 是答應之後、時間快到時的續發 */
+  function receiveCall(from, who, more) {
+    if (beacon.active) {
+      // 已經在發光了。只有答應過的那個人能延長
+      if (flashFor === from) beacon.start(`${who}在找你`, "called");
+      return;
+    }
+    // 續發的路上，這支手機按了停止
+    if (more) return;
+    // 螢幕關著時沒人看得到，讓對方知道沒有回應比較好
+    if (paused || document.visibilityState !== "visible") return;
+    // 正在用鏡頭找人時也不問，會蓋住畫面，也會搶走鏡頭
+    if (camera.id) return sendMessage(from, { kind: "call-no", why: "busy" });
+    callPrompt.ask(from, who);
   }
 
   async function upsert({ id, online, data, age }) {
@@ -323,7 +351,7 @@ function startRoom(name, opening) {
     const now = Date.now();
     if (!paused) locator.tick(now);
     sendPosition();
-    if (camera.id && peers.get(camera.id)?.beacon && now - (call?.at ?? 0) > CALL_RENEW_MS) callPeer(camera.id);
+    if (camera.id && peers.get(camera.id)?.beacon && now - (call?.at ?? 0) > CALL_RENEW_MS) callPeer(camera.id, true);
     for (const [id, p] of peers) {
       // 暫停很久的人，最後的位置已經沒有用處，不再顯示
       if (p.away && p.pos && now - p.pos.at > FORGET_MS) p.pos = null;
@@ -361,6 +389,7 @@ function startRoom(name, opening) {
     paused = true;
     locator.stop();
     camera.close();
+    callPrompt.cancel();
     beacon.stop();
     bySound.stop(); // 瀏覽器會暫停錄音，量不到了
     sendState();
@@ -395,6 +424,7 @@ function startRoom(name, opening) {
     leaving = true;
     clearInterval(ticker);
     camera.close();
+    callPrompt.cancel();
     beacon.stop();
     bySound.stop();
     locator.stop();
@@ -425,14 +455,29 @@ function startRoom(name, opening) {
     callPeer(p.id);
   };
 
-  function callPeer(id) {
-    if (sendMessage(id, { kind: "call" })) call = { id, at: Date.now(), answered: Boolean(peers.get(id)?.beacon) };
+  function callPeer(id, more = false) {
+    if (sendMessage(id, { kind: "call", more })) call = { id, at: Date.now(), answered: Boolean(peers.get(id)?.beacon) };
     scheduleRender();
   }
 
-  /** 不找了，就讓對方的手機也停下來。對方自己開的不要動 */
+  /** 我請對方發光，進行到哪了。沒有在等、也沒有結果要說時是 null */
+  function callState(id, now) {
+    if (call?.id !== id || call.answered) return null;
+    const { at, reply, repliedAt } = call;
+    if (reply === "asking") return now - repliedAt < CALL_ASK_MS ? "asking" : "silent";
+    if (reply === "refused" || reply === "busy") return reply;
+    if (reply) return "silent";
+    return now - at < CALL_WAIT_MS ? "sent" : "silent";
+  }
+
+  /** 剛被拒絕，先不要再請求 */
+  const justRefused = (now) => call?.reply === "refused" && now - call.repliedAt < REFUSED_MS;
+
+  /** 不找了，就讓對方的手機也停下來，還在問的也收回。對方自己開的不要動 */
   function cameraClosed(id) {
-    if (peers.get(id)?.beacon === "called") sendMessage(id, { kind: "hush" });
+    const state = callState(id, Date.now());
+    if (peers.get(id)?.beacon === "called" || state === "sent" || state === "asking") sendMessage(id, { kind: "hush", mine: true });
+    if (call?.id === id) call = null;
     scheduleRender();
   }
 
@@ -511,6 +556,7 @@ function startRoom(name, opening) {
     for (const i of items) i.selected = i === target;
 
     $("count").textContent = `${1 + items.filter((i) => i.online).length} 人在線`;
+    renderSpeaker();
     renderNotices(now);
     renderTarget(target, items.length, heading, now);
     drawRadar(items.filter((i) => i.rel), heading, pick);
@@ -520,11 +566,12 @@ function startRoom(name, opening) {
 
   function renderCamera(now) {
     const p = peers.get(camera.id);
-    const waiting = !call?.answered && now - (call?.at ?? 0) < CALL_WAIT_MS;
+    const state = callState(camera.id, now);
     camera.update({
       flashing: Boolean(p?.beacon),
       steady: Boolean(p?.steady),
-      waiting,
+      state,
+      again: !["sent", "asking"].includes(state) && !(state === "refused" && justRefused(now)),
       reachable: connected && Boolean(p?.online) && !p.away,
       // 房間裡還有別人也在發光。沒有對時就分不出是誰
       others: [...peers.values()].some((o) => o.id !== camera.id && o.beacon),
@@ -588,19 +635,26 @@ function startRoom(name, opening) {
     button.hidden = !p || !p.online || p.away || !connected;
     if (button.hidden) return;
     button.dataset.id = p.id;
-    const waiting = call?.id === p.id && !call.answered && now - call.at < CALL_WAIT_MS;
-    const failed = call?.id === p.id && !call.answered && !waiting && now - call.at < 2 * CALL_WAIT_MS;
+    const state = callState(p.id, now);
+    const recent = now - Math.max(call?.at ?? 0, call?.repliedAt ?? 0);
+    const refused = state === "refused" && justRefused(now);
     const tooSoon = call?.id === p.id && now - call.at < CALL_AGAIN_MS;
-    button.disabled = p.beacon === "self" || (!p.beacon && (waiting || tooSoon));
+    button.disabled = p.beacon === "self" || (!p.beacon && (state === "sent" || state === "asking" || refused || tooSoon));
     button.textContent = p.beacon
       ? p.beacon === "called"
         ? `請${p.name}的手機停止`
         : `${p.name}正在發光發聲`
-      : waiting
+      : state === "sent"
         ? "已送出，等對方的手機回應…"
-        : failed
-          ? "沒有回應，再試一次"
-          : `請${p.name}的手機發光發聲`;
+        : state === "asking"
+          ? `等${p.name}按「允許」…`
+          : refused
+            ? `${p.name}拒絕了`
+            : state === "busy" && recent < CALL_WAIT_MS
+              ? `${p.name}正在忙，再試一次`
+              : state === "silent" && recent < CALL_ASK_MS + CALL_WAIT_MS
+                ? "沒有回應，再試一次"
+                : `請${p.name}的手機發光發聲`;
   }
 
   const rows = new Map();
@@ -658,6 +712,21 @@ function startRoom(name, opening) {
     return ["這台裝置沒有提供指南針，圖的上方是北方。"];
   }
 
+  /** 喇叭現在真的有沒有在發高頻，和開關有沒有開是兩回事 */
+  function renderSpeaker() {
+    const { playing, high } = bySound.speaker;
+    $("speaker").hidden = !canSound;
+    $("speaker").className = playing;
+    const text =
+      playing === "on"
+        ? high ? "正在發出高頻聲音" : "正在發出聽得到的聲音"
+        : playing === "blocked"
+          ? "沒有聲音：被瀏覽器暫停了"
+          : `現在沒有發出高頻${bySound.ultra ? "" : "（已關閉）"}`;
+    const label = $("speaker").lastElementChild;
+    if (label.textContent !== text) label.textContent = text;
+  }
+
   let shownNotices = "";
   function renderNotices(now) {
     const list = [];
@@ -670,10 +739,14 @@ function startRoom(name, opening) {
     } else if (!connected && now - startedAt > 2000) {
       list.push(["連線中斷，正在重新連線。畫面上的位置不會更新。"]);
     }
+    const { playing, high } = bySound.speaker;
+    if (playing === "blocked") list.push(["瀏覽器暫停了聲音，對方現在聽不到這支手機。", "恢復", () => bySound.prepare()]);
     if (bySound.helping) {
-      const what = bySound.silent
-        ? `${bySound.helping}靠近了。這支手機正在發出幾乎聽不到的聲音，讓${bySound.helping}找到你。請把音量調到最大，戴著耳機請先拿掉。`
-        : `${bySound.helping}正在用聲音找你。請站著不要動，音量調到最大。`;
+      const what = !high
+        ? `${bySound.helping}正在用聲音找你。請站著不要動，音量調到最大。`
+        : playing === "on"
+          ? `${bySound.helping}靠近了，正在聽這支手機的高頻聲音來找你。請把音量調到最大，戴著耳機請先拿掉。`
+          : `${bySound.helping}的 app 連上了這支手機，需要時會請它發出高頻聲音。`;
       list.push([what, "停止", () => bySound.mute()]);
     }
     if (locked.size) {

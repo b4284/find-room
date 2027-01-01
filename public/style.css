@@ -46,6 +46,15 @@ header { display: flex; align-items: center; gap: 8px; }
 header > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; column-gap: 10px; align-items: baseline; }
 #count { color: var(--muted); font-size: 15px; }
 
+/* 捲到下面的開關時也要看得到 */
+#speaker { position: sticky; top: max(8px, env(safe-area-inset-top)); z-index: 1; width: fit-content; margin: 12px auto 0; display: flex; align-items: center; gap: 8px; padding: 4px 14px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel); color: var(--muted); font-size: 15px; }
+#speaker i { width: 10px; height: 10px; border: 2px solid currentColor; border-radius: 50%; }
+#speaker.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 700; }
+#speaker.on i { background: currentColor; animation: sounding 1s ease-out infinite; }
+#speaker.blocked { background: var(--warn-bg); border-color: var(--warn-ink); color: var(--warn-ink); font-weight: 700; }
+@keyframes sounding { from { box-shadow: 0 0 0 0 currentColor; } to { box-shadow: 0 0 0 8px transparent; } }
+@media (prefers-reduced-motion: reduce) { #speaker.on i { animation: none; } }
+
 #notices:not(:empty) { display: grid; gap: 8px; margin-top: 12px; }
 .notice { display: flex; align-items: center; gap: 12px; background: var(--warn-bg); color: var(--warn-ink); border-radius: 10px; padding: 10px 14px; font-size: 15px; }
 .notice span { flex: 1; }
@@ -128,5 +137,5 @@ dialog h2 { margin: 0; font-size: 19px; line-height: 1.4; }
 #by-sound { margin-top: 10px; }
 #by-sound[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 #sound-log, #band { width: 100%; margin-top: 8px; }
-#sound-title { overflow-wrap: anywhere; }
+#sound-title, #flash-title { overflow-wrap: anywhere; }
 .distance-ring { fill: none; stroke: var(--c); stroke-width: 4; stroke-dasharray: 10 7; }

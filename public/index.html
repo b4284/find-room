@@ -54,6 +54,7 @@
     <button id="leave" class="quiet">離開</button>
   </header>
 
+  <p id="speaker" hidden><i aria-hidden="true"></i><span></span></p>
   <div id="notices" role="status"></div>
 
   <section id="target" aria-live="off">
@@ -86,6 +87,16 @@
     <p id="ultra-note" class="fine"></p>
   </div>
   <button id="here">我在這裡（讓這支手機發光發聲）</button>
+
+  <dialog id="flash-prompt" aria-labelledby="flash-title">
+    <div>
+      <h2 id="flash-title"></h2>
+      <p>允許後，螢幕會每秒閃 2 到 3 次，同時發出聽得到的聲音並震動，讓對方找到你。可以隨時停止。</p>
+      <p class="fine">對閃光敏感的人請按「不要」。</p>
+      <button id="flash-yes" class="primary">允許，開始閃光發聲</button>
+      <button id="flash-no">不要</button>
+    </div>
+  </dialog>
 
   <dialog id="beacon" aria-labelledby="beacon-title">
     <div>

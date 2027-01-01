@@ -189,9 +189,12 @@ export class FindBySound {
     return this.#caller.canUltra;
   }
 
-  /** 正在發幾乎聽不到的聲音 */
-  get silent() {
-    return this.calling && this.#now.band === "ultra";
+  /**
+   * 這支手機的喇叭現在的狀況，只算給 app 聽的聲音：on 正在放、blocked 被瀏覽器擋住、quiet 沒有聲音。
+   * high：用的是 15–19 kHz
+   */
+  get speaker() {
+    return { playing: this.calling ? this.#caller.playing : "quiet", high: this.calling && this.#now.band === "ultra" };
   }
 
   /** 使用者自己關掉或拒絕。之後 app 不能自動開始，要對方再按一次才會問 */
@@ -241,7 +244,7 @@ export class FindBySound {
     if (s.phase === "mic") return { ...nothing, text: "請允許使用麥克風" };
     if (s.phase === "asking" || s.phase === "ready") return { ...nothing, text: s.oneWay ? `等${s.name}的 app 回應…` : `等${s.name}在手機上按同意…` };
     if (s.oneWay) {
-      const text = this.#caller.sounding
+      const text = this.#caller.playing === "on"
         ? `正在發出聲音，${s.name}的 app 會指出你在哪裡。請在原地等，音量調到最大`
         : `已連上${s.name}的 app，它需要時會請這支手機發出聲音。請在原地等`;
       return { ...nothing, text };
